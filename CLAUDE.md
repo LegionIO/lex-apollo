@@ -2,7 +2,7 @@
 
 
 **Cognitive Concept**: Apollo (all human knowledge)
-**Version**: 0.3.6
+**Version**: 0.4.51
 
 ## What This Does
 

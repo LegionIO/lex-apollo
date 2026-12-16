@@ -81,7 +81,6 @@ module Legion
             enabled:                  false,
             relate_confidence_gate:   0.7,
             synthesis_confidence_cap: 0.7,
-            max_anticipations:        3,
             similar_entries_limit:    3,
             fallback_confidence:      0.5
           },

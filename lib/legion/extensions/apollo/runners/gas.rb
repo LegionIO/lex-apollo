@@ -42,19 +42,17 @@ module Legion
             relations = gas_phase_relate(facts: facts, requesting_principal_id: audit_event[:identity_principal_id])
             synthesis = gas_phase_synthesize(facts, relations)
             deposit_result = gas_phase_deposit(facts: facts, relations: relations, synthesis: synthesis, audit_event: audit_event)
-            anticipations = []
 
             result = {
               success:          deposit_result[:failed].zero? && deposit_result[:relations_failed].zero?,
-              phases_completed: 6,
+              phases_completed: 5,
               facts:            facts.length,
               entities:         entities.length,
               relations:        relations.length,
               synthesis:        synthesis.length,
-              deposited:        deposit_result,
-              anticipations:    anticipations.length
+              deposited:        deposit_result
             }
-            log.info("GAS process complete facts=#{result[:facts]} entities=#{result[:entities]} relations=#{result[:relations]} synthesis=#{result[:synthesis]} anticipations=#{result[:anticipations]}") # rubocop:disable Layout/LineLength
+            log.info("GAS process complete facts=#{result[:facts]} entities=#{result[:entities]} relations=#{result[:relations]} synthesis=#{result[:synthesis]}") # rubocop:disable Layout/LineLength
             result
           rescue StandardError => e
             handle_exception(e, level: :error, operation: 'apollo.gas.process')
@@ -240,22 +238,6 @@ module Legion
               source[:identity_principal_id] != target[:identity_principal_id]
           end
 
-          # Phase 6: Anticipate - pre-cache likely follow-up questions
-          def gas_phase_anticipate(facts, _synthesis)
-            if facts.empty?
-              log.debug('GAS phase_anticipate skipped reason=no_facts')
-              return []
-            end
-            unless Legion::LLM.started?
-              log.debug('GAS phase_anticipate skipped reason=llm_unavailable')
-              return []
-            end
-
-            anticipations = gas_llm_anticipate(facts)
-            log.debug("GAS phase_anticipate anticipations=#{anticipations.size}")
-            anticipations
-          end
-
           def gas_fetch_similar_entries(facts:, requesting_principal_id: nil, **)
             lim = settings[:gas][:similar_entries_limit]
             min_conf = settings[:query][:default_min_confidence]
@@ -405,58 +387,6 @@ module Legion
 
             product = values.reduce(1.0) { |acc, v| acc * v }
             product**(1.0 / values.length)
-          end
-
-          def gas_llm_anticipate(facts)
-            facts_text = facts.map { |f| "(#{f[:content_type]}) #{f[:content]}" }.join("\n")
-
-            prompt = <<~PROMPT
-              Given these knowledge entries, generate 1-3 likely follow-up questions a user might ask.
-
-              Knowledge:
-              #{facts_text}
-
-              Return JSON with a "questions" array of question strings.
-            PROMPT
-
-            result = Legion::LLM::Inference::GaiaCaller.structured(
-              message: prompt.strip,
-              schema:  {
-                type:       :object,
-                properties: {
-                  questions: { type: :array, items: { type: :string } }
-                },
-                required:   ['questions']
-              },
-              phase:   'gas_anticipate'
-            )
-
-            questions = if result.is_a?(Hash) && result[:data].is_a?(Hash)
-                          result[:data][:questions] || result.dig(:data, 'questions') || []
-                        else
-                          content = result.respond_to?(:message) ? result.message[:content] : result.to_s
-                          parsed = json_parse(content)
-                          parsed.is_a?(Hash) ? (parsed[:questions] || parsed['questions'] || []) : []
-                        end
-            questions = questions.first(settings[:gas][:max_anticipations])
-
-            questions.map do |q|
-              gas_promote_to_pattern_store(question: q, facts: facts)
-              { question: q }
-            end
-          end
-
-          def gas_promote_to_pattern_store(question:, facts:)
-            return unless defined?(Legion::Extensions::Agentic::TBI::PatternStore)
-
-            Legion::Extensions::Agentic::TBI::PatternStore.promote_candidate(
-              intent:     question,
-              resolution: { source: 'gas_anticipate', facts: facts.map { |f| f[:content] } },
-              confidence: settings[:gas][:fallback_confidence]
-            )
-          rescue StandardError => e
-            handle_exception(e, level: :warn, operation: 'apollo.gas.promote_to_pattern_store')
-            nil
           end
 
           def gas_llm_comprehend(messages, response)

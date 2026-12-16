@@ -61,10 +61,11 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Gas do
       .and_return(success: true, entries: [], count: 0)
     allow(Legion::Extensions::Apollo::Runners::Knowledge).to receive(:handle_ingest)
       .and_return(success: true, entry_id: 7)
+    expect(Legion::LLM::Inference::GaiaCaller).not_to receive(:structured)
 
     result = described_class.process(**audit_event)
 
-    expect(result).to include(success: true, phases_completed: 6, facts: 1, anticipations: 0)
+    expect(result).to include(success: true, phases_completed: 5, facts: 1)
     expect(result[:deposited]).to include(deposited: 1, failed: 0, facts: 1)
     expect(Legion::Extensions::Apollo::Runners::Knowledge).to have_received(:retrieve_relevant)
       .with(hash_including(requesting_principal_id: 42))
@@ -94,7 +95,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Gas do
 
     result = described_class.process(**audit_event)
 
-    expect(result).to include(success: false, phases_completed: 6)
+    expect(result).to include(success: false, phases_completed: 5)
     expect(result[:deposited]).to include(deposited: 0, failed: 1)
   end
 
