@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.51] - 2026-12-16
+
+### Fixed
+- Remove the unreachable GAS anticipation LLM/promotion path and its obsolete `max_anticipations` setting. Audit-derived private facts are not published to an unscoped pattern store (#44).
+- Report the five executed GAS phases and remove the inactive `anticipations` result field. Preserve private fact deposition without speculative follow-up LLM calls.
+
 ## [0.4.50] - 2026-11-19
 
 ### Fixed
