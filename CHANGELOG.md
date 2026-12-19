@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.4.54] - 2026-12-18
+
+### Fixed
+- Declare positive integer limits on the three Apollo knowledge search tools
+  and the two request runners. MCP validates arguments before executing a search.
+  Omitting the limit preserves the configured query or retrieval default.
+- Describe numeric confidence, tag and status filters, and the retrieval skip flag
+  with their native types.
+
 ## [0.4.51] - 2026-12-16
 
 ### Fixed

@@ -3,6 +3,7 @@
 require 'legion/transport'
 require 'legion/extensions/apollo/transport/messages/query'
 require 'legion/extensions/apollo/transport/messages/ingest'
+require 'legion/extensions/apollo/helpers/search_inputs'
 require 'legion/extensions/apollo/helpers/data_models'
 require 'legion/extensions/apollo/runners/knowledge'
 module Legion
@@ -16,12 +17,29 @@ module Legion
           extend Legion::Extensions::Apollo::Helpers::DataModels
           extend self
 
+          # The tool DSL is supplied by the host, which is optional for standalone clients.
+          if Legion::Extensions.const_defined?(:Definitions, false)
+            extend Legion::Extensions::Definitions
+
+            inputs = Legion::Extensions::Apollo::Helpers::SearchInputs
+
+            definition :query,
+                       remote_invocable: false,
+                       desc:             'Query Apollo locally or through the shared service.',
+                       inputs:           inputs.schema(field: :text, agent_id: { type: 'string' })
+            definition :retrieve,
+                       remote_invocable: false,
+                       desc:             'Retrieve relevant entries locally or through the shared service.',
+                       inputs:           inputs.schema(field: :text)
+          end
+
           def self.data_required?
             false
           end
 
           def query(text:, limit: settings[:query][:default_limit], min_confidence: settings[:query][:default_min_confidence], tags: nil,
                     domain: nil, agent_id: 'unknown', **)
+            limit = Legion::Extensions::Apollo::Helpers::SearchInputs.normalize_limit(value: limit)
             if data_model_entry
               Legion::Extensions::Apollo::Runners::Knowledge.handle_query(query: text, limit: limit, min_confidence: min_confidence,
                                                                           tags: tags, domain: domain, agent_id: agent_id, **)
@@ -33,7 +51,8 @@ module Legion
             end
           end
 
-          def retrieve(text:, limit: 5, min_confidence: settings[:query][:default_min_confidence], tags: nil, domain: nil, **)
+          def retrieve(text:, limit: settings[:query][:retrieval_limit], min_confidence: settings[:query][:default_min_confidence], tags: nil, domain: nil, **)
+            limit = Legion::Extensions::Apollo::Helpers::SearchInputs.normalize_limit(value: limit)
             if data_model_entry
               Legion::Extensions::Apollo::Runners::Knowledge.retrieve_relevant(query: text, limit: limit, min_confidence: min_confidence,
                                                                                tags: tags, domain: domain, **)
