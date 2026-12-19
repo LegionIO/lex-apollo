@@ -99,6 +99,18 @@ Startup explicitly binds the ingest, query, writeback-store, and writeback-vecto
 
 Automatic writeback checks research tool calls in `Legion::LLM::Inference::Response#tools`, accepting typed tools and symbol/string-keyed hashes. Existing response `tool_calls` and enrichment-based tool history remain supported. Responses must meet the configured minimum content length; Apollo context alone does not qualify a response for capture.
 
+### Search tools
+
+On a LegionIO host, `Knowledge.query_knowledge`, `Knowledge.handle_query` and
+`Knowledge.retrieve_relevant` accept a `query` field. The deferred tools
+`Request.query` and `Request.retrieve` accept `text` instead.
+
+Pass `limit` as a positive JSON integer, for example
+`{"query":"timer","limit":2,"min_confidence":0.6,"tags":["garden"]}`.
+Omit it to use the configured `query.default_limit` or `query.retrieval_limit`.
+MCP rejects numeric strings, zero, negative and fractional limits before running
+the search. Integer-valued JSON numbers such as `2.0` become Ruby integers.
+
 ### Service Request Contract
 
 The canonical exchange is `legion.apollo`, routing key `legion.apollo.query`. Requests use `action: "query"`, `"retrieve"`, or `"traverse"`; query text is the `query` field. Omitted action defaults to `query`. `Runners::Request.query` and `.retrieve` accept Ruby `text:` and translate it to the wire field. This release does not bridge the core client's older `apollo` exchange or `text` payload.

@@ -4,6 +4,7 @@ require 'legion/json'
 require 'legion/settings'
 require 'legion/logging/helper'
 require 'legion/extensions/apollo/helpers/runner_context'
+require 'legion/extensions/apollo/helpers/search_inputs'
 require 'legion/extensions/apollo/helpers/confidence'
 require 'legion/extensions/apollo/helpers/data_models'
 require 'legion/extensions/apollo/helpers/embedding'
@@ -42,6 +43,26 @@ module Legion
           DEFAULT_QUERY_STATUS = [:confirmed].freeze
           UNSET = Object.new.freeze
 
+          # Standalone Apollo clients can load the runners without the LegionIO host.
+          if Legion::Extensions.const_defined?(:Definitions, false)
+            extend Legion::Extensions::Definitions
+
+            inputs = Legion::Extensions::Apollo::Helpers::SearchInputs
+
+            definition :query_knowledge,
+                       remote_invocable: false,
+                       desc:             'Search Apollo knowledge using optional confidence, status and tag filters.',
+                       inputs:           inputs.schema(field: :query, agent_id: { type: 'string' })
+            definition :handle_query,
+                       remote_invocable: false,
+                       desc:             'Search Apollo by text or pass an empty query to browse recent entries.',
+                       inputs:           inputs.schema(field: :query, agent_id: { type: 'string' })
+            definition :retrieve_relevant,
+                       remote_invocable: false,
+                       desc:             'Retrieve Apollo entries relevant to the supplied text.',
+                       inputs:           inputs.schema(field: :query, required: false, skip: { type: 'boolean' })
+          end
+
           def store_knowledge(content:, content_type:, tags: [], source_agent: nil, context: {}, **options)
             return gaia_rejection if gaia_state?(payload: options.merge(tags: tags, context: context, content: content))
 
@@ -67,6 +88,7 @@ module Legion
                               status: %i[confirmed candidate], tags: nil, **options)
             return gaia_rejection if gaia_state?(payload: options.merge(tags: tags, query: query))
 
+            limit = Legion::Extensions::Apollo::Helpers::SearchInputs.normalize_limit(value: limit)
             log.debug("Apollo Knowledge.query_knowledge query_length=#{query.to_s.length} limit=#{limit} statuses=#{Array(status).join(',')} tags=#{Array(tags).size} data_available=#{!data_model_entry.nil?}") # rubocop:disable Layout/LineLength
             unless data_model_entry.nil?
               return handle_query(query: query, limit: limit, min_confidence: min_confidence,
@@ -195,6 +217,7 @@ module Legion
             error = knowledge_query_error(options: options, query: query, tags: tags, tag_match: tag_match)
             return error if error
 
+            limit = Legion::Extensions::Apollo::Helpers::SearchInputs.normalize_limit(value: limit)
             requesting_principal_id = knowledge_resolve_requesting_principal_id(requesting_principal_id)
             entry_model = data_model_entry
             query = knowledge_normalize_text_input(query)
@@ -330,6 +353,7 @@ module Legion
             error = knowledge_query_error(options: options, query: query, tags: tags, tag_match: tag_match)
             return error if error
 
+            limit = Legion::Extensions::Apollo::Helpers::SearchInputs.normalize_limit(value: limit)
             requesting_principal_id = knowledge_resolve_requesting_principal_id(requesting_principal_id)
             query = knowledge_normalize_text_input(query)
             log.debug("Apollo Knowledge.retrieve_relevant query_length=#{query.length} limit=#{limit} min_confidence=#{min_confidence} tags=#{Array(tags).size} domain=#{domain.inspect}") # rubocop:disable Layout/LineLength

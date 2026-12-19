@@ -8,6 +8,7 @@ require 'legion/crypt/helper'
 require 'legion/data/helper'
 require 'legion/json/helper'
 require 'legion/transport'
+require 'legion/extensions/definitions'
 
 require 'sequel'
 require 'sequel/extensions/pg_array'
@@ -82,6 +83,9 @@ module Legion
   end
 end
 
+# The host gem supplies the tool DSL. Keep the broker-free Subscription above
+# when an actor requires its base class from the host.
+$LOADED_FEATURES << 'legion/extensions/actors/subscription.rb'
 require 'legion/extensions/apollo'
 
 Legion::Settings[:extensions][:apollo] = Legion::Extensions::Apollo.default_settings
