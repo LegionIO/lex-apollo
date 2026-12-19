@@ -3,6 +3,7 @@
 require 'legion/json'
 require 'legion/settings'
 require 'legion/logging/helper'
+require 'legion/extensions/apollo/helpers/search_inputs'
 require 'legion/extensions/apollo/helpers/confidence'
 require 'legion/extensions/apollo/helpers/data_models'
 require 'legion/extensions/apollo/helpers/embedding'
@@ -38,6 +39,26 @@ module Legion
           DEFAULT_QUERY_STATUS = [:confirmed].freeze
           UNSET = Object.new.freeze
 
+          # Standalone Apollo clients can load the runners without the LegionIO host.
+          if Legion::Extensions.const_defined?(:Definitions, false)
+            extend Legion::Extensions::Definitions
+
+            inputs = Legion::Extensions::Apollo::Helpers::SearchInputs
+
+            definition :query_knowledge,
+                       remote_invocable: false,
+                       desc:             'Search Apollo knowledge using optional confidence, status and tag filters.',
+                       inputs:           inputs.schema(field: :query, agent_id: { type: 'string' })
+            definition :handle_query,
+                       remote_invocable: false,
+                       desc:             'Search Apollo by text or pass an empty query to browse recent entries.',
+                       inputs:           inputs.schema(field: :query, agent_id: { type: 'string' })
+            definition :retrieve_relevant,
+                       remote_invocable: false,
+                       desc:             'Retrieve Apollo entries relevant to the supplied text.',
+                       inputs:           inputs.schema(field: :query, required: false, skip: { type: 'boolean' })
+          end
+
           def store_knowledge(content:, content_type:, tags: [], source_agent: nil, context: {}, **)
             content_type = knowledge_normalize_content_type(content_type)
             log.debug("Apollo Knowledge.store_knowledge content_type=#{content_type} tags=#{Array(tags).size} source_agent=#{source_agent || 'nil'} data_available=#{!data_model_entry.nil?}") # rubocop:disable Layout/LineLength
@@ -58,6 +79,7 @@ module Legion
           end
 
           def query_knowledge(query:, limit: settings[:query][:default_limit], min_confidence: settings[:query][:default_min_confidence], status: %i[confirmed candidate], tags: nil, **) # rubocop:disable Layout/LineLength
+            limit = Legion::Extensions::Apollo::Helpers::SearchInputs.normalize_limit(value: limit)
             log.debug("Apollo Knowledge.query_knowledge query_length=#{query.to_s.length} limit=#{limit} statuses=#{Array(status).join(',')} tags=#{Array(tags).size} data_available=#{!data_model_entry.nil?}") # rubocop:disable Layout/LineLength
             unless data_model_entry.nil?
               return handle_query(query: query, limit: limit, min_confidence: min_confidence,
@@ -178,6 +200,7 @@ module Legion
             return { success: false, error: 'apollo_data_not_available' } if data_model_entry.nil?
             return { success: false, error: 'invalid_tag_match' } unless %w[any all].include?(tag_match.to_s)
 
+            limit = Legion::Extensions::Apollo::Helpers::SearchInputs.normalize_limit(value: limit)
             requesting_principal_id = knowledge_resolve_requesting_principal_id(requesting_principal_id)
             entry_model = data_model_entry
             query = knowledge_normalize_text_input(query)
@@ -314,6 +337,7 @@ module Legion
             return { success: false, error: 'apollo_data_not_available' } if data_model_entry.nil?
             return { success: false, error: 'invalid_tag_match' } unless %w[any all].include?(tag_match.to_s)
 
+            limit = Legion::Extensions::Apollo::Helpers::SearchInputs.normalize_limit(value: limit)
             requesting_principal_id = knowledge_resolve_requesting_principal_id(requesting_principal_id)
             query = knowledge_normalize_text_input(query)
             log.debug("Apollo Knowledge.retrieve_relevant query_length=#{query.length} limit=#{limit} min_confidence=#{min_confidence} tags=#{Array(tags).size} domain=#{domain.inspect}") # rubocop:disable Layout/LineLength
