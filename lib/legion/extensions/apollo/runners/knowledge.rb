@@ -3,7 +3,6 @@
 require 'legion/json'
 require 'legion/settings'
 require 'legion/logging/helper'
-require 'legion/extensions/apollo/helpers/runner_context'
 require 'legion/extensions/apollo/helpers/search_inputs'
 require 'legion/extensions/apollo/helpers/confidence'
 require 'legion/extensions/apollo/helpers/data_models'
@@ -30,7 +29,6 @@ module Legion
           include Legion::Extensions::Apollo::Helpers::Embedding
           include Legion::Extensions::Apollo::Helpers::Similarity
           include Legion::Extensions::Apollo::Helpers::GraphQuery
-          include Legion::Extensions::Apollo::Helpers::RunnerContext
           extend self
 
           CONTENT_TYPE_ALIASES = {
@@ -64,7 +62,7 @@ module Legion
           end
 
           def store_knowledge(content:, content_type:, tags: [], source_agent: nil, context: {}, **options)
-            return gaia_rejection if gaia_state?(payload: options.merge(tags: tags, context: context, content: content))
+            return entry_rejection if entry_restricted?(payload: options.merge(tags: tags, context: context, content: content))
 
             content_type = knowledge_normalize_content_type(content_type)
             log.debug("Apollo Knowledge.store_knowledge content_type=#{content_type} tags=#{Array(tags).size} source_agent=#{source_agent || 'nil'} data_available=#{!data_model_entry.nil?}") # rubocop:disable Layout/LineLength
@@ -86,7 +84,7 @@ module Legion
 
           def query_knowledge(query:, limit: settings[:query][:default_limit], min_confidence: settings[:query][:default_min_confidence],
                               status: %i[confirmed candidate], tags: nil, **options)
-            return gaia_rejection if gaia_state?(payload: options.merge(tags: tags, query: query))
+            return entry_rejection if entry_restricted?(payload: options.merge(tags: tags, query: query))
 
             limit = Legion::Extensions::Apollo::Helpers::SearchInputs.normalize_limit(value: limit)
             log.debug("Apollo Knowledge.query_knowledge query_length=#{query.to_s.length} limit=#{limit} statuses=#{Array(status).join(',')} tags=#{Array(tags).size} data_available=#{!data_model_entry.nil?}") # rubocop:disable Layout/LineLength
@@ -106,7 +104,7 @@ module Legion
           end
 
           def related_entries(entry_id:, relation_types: nil, depth: settings[:graph][:default_depth], **options)
-            return gaia_rejection if gaia_state?(payload: options)
+            return entry_rejection if entry_restricted?(payload: options)
 
             log.debug("Apollo Knowledge.related_entries entry_id=#{entry_id} depth=#{depth} relation_types=#{Array(relation_types).join(',')} data_available=#{!data_model_entry.nil?}") # rubocop:disable Layout/LineLength
             return handle_traverse(entry_id: entry_id, depth: depth, relation_types: relation_types, **options) unless data_model_entry.nil?
@@ -127,7 +125,7 @@ module Legion
             entry_model.db.transaction do
               entries = entry_model.for_update
               if requesting_principal_id
-                entries = entries.where(Sequel.lit(graph_access_scope_sql(global_only: requesting_principal_id.zero?),
+                entries = entries.where(Sequel.lit(entry_access_scope_sql(global_only: requesting_principal_id.zero?),
                                                    requesting_principal_id: requesting_principal_id))
               end
               entry = entries.with_pk(entry_id)
@@ -161,7 +159,7 @@ module Legion
             return { status: :skipped } if skip
 
             input = options.merge(tags: tags, content: content, access_scope: access_scope, source_channel: source_channel, context: context)
-            return gaia_rejection if gaia_state?(payload: input)
+            return entry_rejection if entry_restricted?(payload: input)
 
             identity = knowledge_resolve_process_identity(principal_id: identity_principal_id, identity_id: identity_id,
                                                           canonical_name: identity_canonical_name)
@@ -179,7 +177,7 @@ module Legion
             existing = knowledge_active_duplicate_for_hash(content_hash: hash, access_scope: access_scope,
                                                            identity_principal_id: identity[:principal_id])
             if existing
-              return gaia_rejection if gaia_state?(payload: existing.values.merge(tags: storage_deserialize_tags(tags: existing[:tags])))
+              return entry_rejection if entry_restricted?(payload: existing.values.merge(tags: storage_deserialize_tags(tags: existing[:tags])))
 
               knowledge_refresh_duplicate_embedding(entry: existing)
               log.info("Apollo Knowledge.handle_ingest deduped entry_id=#{existing.id} source_agent=#{source_agent}")
@@ -265,7 +263,7 @@ module Legion
 
           def handle_traverse(entry_id:, depth: settings[:graph][:default_depth], relation_types: nil,
                               agent_id: 'unknown', requesting_principal_id: nil, **options)
-            return gaia_rejection if gaia_state?(payload: options)
+            return entry_rejection if entry_restricted?(payload: options)
             return { success: false, error: 'apollo_data_not_available' } if data_model_entry.nil?
 
             if agent_id != 'unknown' && data_model_access_log.nil?
@@ -314,7 +312,7 @@ module Legion
 
             log.debug("Apollo Knowledge.redistribute_knowledge agent_id=#{agent_id} min_confidence=#{min_confidence}")
             published = data_model_entry.where(source_agent: agent_id, status: 'confirmed', access_scope: 'global')
-            entries = gaia_visible_rows(dataset: published).where { confidence > min_confidence }.all
+            entries = visible_entries(dataset: published).where { confidence > min_confidence }.all
 
             return { success: true, redistributed: 0 } if entries.empty?
 
@@ -402,7 +400,7 @@ module Legion
 
             dataset = dataset.where(knowledge_domain: allowed) unless allowed == :all
 
-            entries = gaia_visible_rows(dataset: dataset).all
+            entries = visible_entries(dataset: dataset).all
 
             formatted = entries.map do |entry|
               { id: entry[:id], content: entry[:content], content_type: entry[:content_type],
@@ -457,7 +455,7 @@ module Legion
           end
 
           def knowledge_query_error(options:, query:, tags:, tag_match:, **)
-            return gaia_rejection if gaia_state?(payload: options.merge(tags: tags, query: query))
+            return entry_rejection if entry_restricted?(payload: options.merge(tags: tags, query: query))
             return { success: false, error: 'apollo_data_not_available' } if data_model_entry.nil?
             return if %w[any all].include?(tag_match.to_s)
 
@@ -619,11 +617,10 @@ module Legion
           rescue Sequel::UniqueConstraintViolation => e
             winner_scope = entry_model.where(content_hash: content_hash, access_scope: metadata[:access_scope]).exclude(status: 'archived')
             winner_scope = winner_scope.where(identity_principal_id: metadata[:identity_principal_id]) if metadata[:access_scope] != 'global'
-            winner = gaia_visible_rows(dataset: winner_scope).first
+            winner = visible_entries(dataset: winner_scope).first
             raise unless winner
 
-            failure = Legion::Extensions::Apollo::Helpers::GaiaState::PrivateError.new(error_class: e.class.name)
-            handle_exception(failure, level: :warn, operation: :apollo_duplicate_candidate, entry_id: winner.id)
+            handle_exception(e, level: :warn, operation: :apollo_duplicate_candidate)
             winner.id
           end
 
@@ -634,7 +631,7 @@ module Legion
           def knowledge_list_entries_chronologically(query:, limit:, status:, status_defaulted:, tags:, domain:, # rubocop:disable Metrics/ParameterLists
                                                      min_confidence:, requesting_principal_id: nil, tag_match: :any, exclude_source_agents: [], **)
             log.debug("Apollo Knowledge.list_entries_chronologically limit=#{limit} statuses=#{Array(status).join(',')} status_defaulted=#{status_defaulted} tags=#{Array(tags).size} domain=#{domain || 'nil'}") # rubocop:disable Layout/LineLength
-            dataset = gaia_visible_rows(dataset: data_model_entry.exclude(status: 'archived'))
+            dataset = visible_entries(dataset: data_model_entry.exclude(status: 'archived'), requesting_principal_id: requesting_principal_id)
             requested = Array(status).map(&:to_s).reject(&:empty?)
             dataset = dataset.where(status: requested) unless status_defaulted || requested.empty?
             dataset = storage_filter_tags(dataset: dataset, tags: tags, tag_match: tag_match)
@@ -643,13 +640,6 @@ module Legion
               dataset = dataset.where(Sequel.lit('(source_agent IS NULL OR source_agent NOT IN ?)', Array(exclude_source_agents).map(&:to_s)))
             end
             dataset = dataset.where(knowledge_domain: domain) unless domain.to_s.empty?
-
-            if requesting_principal_id
-              dataset = dataset.where(
-                Sequel.lit(graph_access_scope_sql(global_only: requesting_principal_id.zero?),
-                           requesting_principal_id: requesting_principal_id.to_i)
-              )
-            end
 
             entries = dataset.order(Sequel.desc(:created_at)).limit(limit).all.map do |entry|
               knowledge_format_entry(entry: entry.is_a?(Hash) ? entry : entry.values)
@@ -715,7 +705,7 @@ module Legion
                               embedding_space_id: provenance[:space_id], embedding_dimensions: provenance[:dimensions])
                        .exclude(embedding: nil)
             existing = existing.where(identity_principal_id: metadata[:identity_principal_id]) if metadata[:access_scope] != 'global'
-            existing = gaia_visible_rows(dataset: existing).limit(scan_limit)
+            existing = visible_entries(dataset: existing).limit(scan_limit)
 
             existing.each do |entry|
               stored_provenance = embedding_parse_provenance(value: entry[:embedding_provenance])

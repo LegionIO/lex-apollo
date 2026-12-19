@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require 'legion/extensions/actors/subscription'
 require 'legion/extensions/apollo/runners/knowledge'
 require 'legion/extensions/apollo/transport/subscription_delivery'
 

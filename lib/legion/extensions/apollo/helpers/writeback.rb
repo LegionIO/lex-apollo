@@ -5,7 +5,7 @@ require 'socket'
 require 'legion/logging/helper'
 require 'legion/settings/helper'
 require 'legion/extensions/apollo/helpers/capability'
-require 'legion/extensions/apollo/helpers/gaia_state'
+require 'legion/extensions/apollo/helpers/entry_visibility'
 require 'legion/extensions/apollo/helpers/tag_normalizer'
 require 'legion/extensions/apollo/runners/writeback'
 
@@ -17,7 +17,7 @@ module Legion
           include Legion::Logging::Helper
           include Legion::Settings::Helper
           include Legion::Extensions::Apollo::Helpers::Capability
-          include Legion::Extensions::Apollo::Helpers::GaiaState
+          include Legion::Extensions::Apollo::Helpers::EntryVisibility
           include Legion::Extensions::Apollo::Helpers::TagNormalizer
           extend self
 
@@ -25,10 +25,12 @@ module Legion
 
           def evaluate_and_route(request:, response:, enrichments: {}, **)
             return { success: true, skipped: true, reason: :disabled } if settings[:writeback][:enabled] == false
-            return { success: true, skipped: true, reason: :private_gaia_state } if writeback_private_context?(request: request, enrichments: enrichments)
+
+            metadata = request.metadata
+            return { success: true, skipped: true, reason: :private_gaia_state } if entry_restricted?(payload: [metadata, enrichments])
             return { success: true, skipped: true, reason: :not_research } unless writeback_should_capture?(response: response, enrichments: enrichments)
 
-            payload = writeback_build_payload(request: request, response: response)
+            payload = writeback_build_payload(request: request, response: response, metadata: metadata)
             writeback_route_payload(payload: payload)
           end
 
@@ -38,15 +40,6 @@ module Legion
           end
 
           private
-
-          def writeback_private_context?(request:, enrichments:, **)
-            metadata = request.metadata
-            return true if metadata.is_a?(Hash) && gaia_state?(payload: metadata)
-            return false unless enrichments.is_a?(Hash)
-            return true if gaia_state?(payload: enrichments)
-
-            enrichments.keys.map(&:to_s).intersect?(%w[gaia:system_prompt gaia:partner_model gaia:advisory])
-          end
 
           def writeback_should_capture?(response:, enrichments:, **)
             content = writeback_response_content(response: response)
@@ -58,11 +51,11 @@ module Legion
             end
           end
 
-          def writeback_build_payload(request:, response:, source_channel: nil, **)
+          def writeback_build_payload(request:, response:, metadata: request.metadata, source_channel: nil, **)
             content = writeback_response_content(response: response)[0...settings[:writeback][:max_content_length]]
             caller_identity = writeback_extract_identity(request: request)
             user_query = writeback_extract_user_query(request: request)
-            metadata = request.metadata.is_a?(Hash) ? request.metadata : {}
+            metadata = {} unless metadata.is_a?(Hash)
             producer = metadata.slice(:context, :access_scope, :identity_principal_id, :identity_id, :identity_canonical_name,
                                       :source_agent, :source_provider, :source_model, :source_channel, :knowledge_domain)
 

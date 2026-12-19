@@ -1,20 +1,15 @@
 # frozen_string_literal: true
 
-require 'legion/settings/helper'
 require 'legion/extensions/apollo/client'
 require 'legion/extensions/apollo/helpers/data_models'
-require 'legion/extensions/apollo/helpers/gaia_state'
-require 'legion/extensions/apollo/helpers/runner_context'
-require 'legion/extensions/apollo/gaia_integration/reference_evidence'
+require 'legion/extensions/apollo/helpers/entry_visibility'
 
 module Legion
   module Extensions
     module Apollo
       module GaiaIntegration
-        extend Legion::Settings::Helper
         extend Legion::Extensions::Apollo::Helpers::DataModels
-        extend Legion::Extensions::Apollo::Helpers::GaiaState
-        extend Legion::Extensions::Apollo::Helpers::RunnerContext
+        extend Legion::Extensions::Apollo::Helpers::EntryVisibility
 
         class << self
           def publish_insight(insight:, agent_id:, **)
@@ -30,12 +25,13 @@ module Legion
           end
 
           def publishable?(insight:, **)
-            return false if gaia_state?(payload: insight)
+            return false if entry_restricted?(payload: insight)
             return false unless insight.slice(:access_scope, 'access_scope').values.all? { |scope| scope.to_s == 'global' }
 
             confidence = (insight[:confidence] || 0).to_f
             novelty = insight[:novelty] ? insight[:novelty].to_f : (1.0 - confidence)
-            confidence > settings[:confidence][:write_gate] && novelty > settings[:confidence][:novelty_gate]
+            thresholds = Legion::Extensions::Apollo.settings[:confidence]
+            confidence > thresholds[:write_gate] && novelty > thresholds[:novelty_gate]
           end
 
           def handle_mesh_departure(agent_id:)

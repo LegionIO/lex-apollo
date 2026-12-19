@@ -5,9 +5,8 @@ require 'legion/llm/inference/steps/classification'
 require 'legion/logging/helper'
 require 'legion/settings/helper'
 require 'legion/json'
-require 'legion/extensions/apollo/helpers/runner_context'
 require 'legion/extensions/apollo/helpers/data_models'
-require 'legion/extensions/apollo/helpers/gaia_state'
+require 'legion/extensions/apollo/helpers/entry_visibility'
 require 'legion/extensions/apollo/runners/entity_extractor'
 require 'legion/extensions/apollo/runners/knowledge'
 
@@ -20,8 +19,7 @@ module Legion
           include Legion::JSON::Helper
           include Legion::Settings::Helper
           include Legion::Extensions::Apollo::Helpers::DataModels
-          include Legion::Extensions::Apollo::Helpers::GaiaState
-          include Legion::Extensions::Apollo::Helpers::RunnerContext
+          include Legion::Extensions::Apollo::Helpers::EntryVisibility
 
           RELATION_TYPES = %w[
             similar_to contradicts depends_on causes
@@ -60,8 +58,7 @@ module Legion
                      "relations=#{result[:relations]} synthesis=#{result[:synthesis]}")
             result
           rescue IOError, SystemCallError, Sequel::Error, Legion::JSON::ParseError, Legion::LLM::LLMError => e
-            failure = Legion::Extensions::Apollo::Helpers::GaiaState::PrivateError.new(error_class: e.class.name)
-            handle_exception(failure, level: :error, operation: :apollo_gas_process)
+            handle_exception(e, level: :error, operation: :apollo_gas_process)
             { success: false, phases_completed: 0, error: 'audit_processing_failed' }
           end
 
@@ -72,7 +69,7 @@ module Legion
           end
 
           def gas_persistable_event?(event:, **)
-            return false if gaia_state?(payload: event)
+            return false if entry_restricted?(payload: event)
             return false unless event[:access_scope].to_s == 'private'
             return false unless event[:identity_principal_id].is_a?(Integer) && event[:identity_principal_id].positive?
             return false unless event[:content_sanitized] == true
@@ -102,7 +99,7 @@ module Legion
           # Phase 2: Extract - entity extraction (delegates to existing EntityExtractor)
           def gas_phase_extract(audit_event, _facts)
             result = Legion::Extensions::Apollo::Runners::EntityExtractor.extract_entities(text: audit_event[:response_content])
-            raise IOError, "Apollo entity extraction failed: #{result[:error]}" unless result[:success]
+            raise IOError, 'Apollo entity extraction failed' unless result[:success]
 
             entities = result[:entities]
             log.debug("GAS phase_extract success=#{result[:success]} entities=#{entities.size}")
@@ -177,8 +174,7 @@ module Legion
                 ids << result[:entry_id] unless ids.include?(result[:entry_id])
               rescue IOError, SystemCallError, Sequel::Error, Legion::JSON::ParseError, Legion::LLM::LLMError => e
                 counts[:failed] += 1
-                failure = Legion::Extensions::Apollo::Helpers::GaiaState::PrivateError.new(error_class: e.class.name)
-                handle_exception(failure, level: :warn, operation: :apollo_gas_deposit_entry)
+                handle_exception(e, level: :warn, operation: :apollo_gas_deposit_entry)
               end
             end
             counts.merge!(gas_deposit_relations(relations: relations, source_ids: source_ids))
@@ -234,8 +230,7 @@ module Legion
               counts[:relations] += 1
             rescue IOError, SystemCallError, Sequel::Error => e
               counts[:relations_failed] += 1
-              failure = Legion::Extensions::Apollo::Helpers::GaiaState::PrivateError.new(error_class: e.class.name)
-              handle_exception(failure, level: :warn, operation: :apollo_gas_deposit_relation)
+              handle_exception(e, level: :warn, operation: :apollo_gas_deposit_relation)
             end
             counts
           end
@@ -260,7 +255,7 @@ module Legion
                 query: fact[:content], limit: lim, min_confidence: min_conf,
                 requesting_principal_id: requesting_principal_id
               )
-              raise IOError, "Apollo semantic retrieval failed: #{result[:error]}" unless result[:success]
+              raise IOError, 'Apollo semantic retrieval failed' unless result[:success]
 
               entries.concat(result[:entries])
             end

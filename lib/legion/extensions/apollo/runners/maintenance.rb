@@ -3,7 +3,6 @@
 require 'legion/json'
 require 'legion/logging/helper'
 require 'legion/settings/helper'
-require 'legion/extensions/apollo/helpers/runner_context'
 require 'legion/extensions/apollo/helpers/confidence'
 require 'legion/extensions/apollo/helpers/data_models'
 require 'legion/extensions/apollo/helpers/similarity'
@@ -26,7 +25,6 @@ module Legion
           include Legion::Extensions::Apollo::Helpers::Embedding
           include Legion::Extensions::Apollo::Helpers::Similarity
           include Legion::Extensions::Apollo::Helpers::GraphQuery
-          include Legion::Extensions::Apollo::Helpers::RunnerContext
           extend self
 
           def force_decay(factor: Legion::Extensions::Apollo.settings[:maintenance][:force_decay_factor], **)
@@ -153,7 +151,7 @@ module Legion
               return { success: false, error: 'apollo_data_not_available' }
             end
 
-            visible = gaia_visible_rows(dataset: entry_model.dataset)
+            visible = visible_entries(dataset: entry_model.dataset)
             candidates = visible.where(status: 'candidate').exclude(embedding: nil).exclude(embedding_space_id: nil).order(:id).limit(100).all
             confirmed_ids = visible.where(status: 'confirmed').select_map(:id)
             log.debug("Apollo Maintenance.check_corroboration candidates=#{candidates.size} confirmed=#{confirmed_ids.size}")
@@ -198,7 +196,7 @@ module Legion
             return { success: false, error: 'invalid_legacy_only' } unless [true, false].include?(legacy_only)
 
             entry_model = data_model_entry
-            entries = gaia_visible_rows(dataset: entry_model.exclude(status: 'archived'))
+            entries = visible_entries(dataset: entry_model.exclude(status: 'archived'))
             entries = entries.where(embedding_space_id: nil) if legacy_only
             entries = entries.where(embedding_space_id: from_space_id) if from_space_id
             entries = entries.where(Sequel[:id] > after_id) unless after_id.nil?
@@ -271,7 +269,7 @@ module Legion
                        .exclude(embedding: nil)
             if scope != 'global'
               evidence = evidence.where(
-                Sequel.lit(graph_access_scope_sql,
+                Sequel.lit(entry_access_scope_sql,
                            requesting_principal_id: candidate.identity_principal_id)
               )
             end

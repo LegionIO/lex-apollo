@@ -105,9 +105,9 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
       visible = persisted_entry(content: 'visible')
       expect(Legion::LLM::Call::Embeddings).not_to receive(:generate)
 
-      [runner, Object.new.extend(described_class)].each do |receiver|
+      [runner, Legion::Extensions::Apollo::Client.new].each do |receiver|
         expect(receiver.handle_query(query: '')[:entries]).to contain_exactly(include(id: visible.id))
-        expect(receiver).not_to respond_to(:gaia_state?)
+        expect(receiver).not_to respond_to(:entry_restricted?)
       end
     end
 
@@ -270,7 +270,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
 
       it 'rejects private ingestion and reports missing data for public calls on both receivers' do
         expect(Legion::LLM::Call::Embeddings).not_to receive(:generate)
-        [runner, Object.new.extend(described_class)].each do |receiver|
+        [runner, Legion::Extensions::Apollo::Client.new].each do |receiver|
           expect(receiver.handle_ingest(content: 'fixture', tags: %w[bond attachment]))
             .to eq(success: false, error: 'private_gaia_state')
           expect(receiver.handle_ingest(content: 'fixture')).to eq(success: false, error: 'apollo_data_not_available')

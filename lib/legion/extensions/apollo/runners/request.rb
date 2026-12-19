@@ -3,10 +3,9 @@
 require 'legion/transport'
 require 'legion/extensions/apollo/transport/messages/query'
 require 'legion/extensions/apollo/transport/messages/ingest'
-require 'legion/extensions/apollo/helpers/runner_context'
 require 'legion/extensions/apollo/helpers/search_inputs'
 require 'legion/extensions/apollo/helpers/data_models'
-require 'legion/extensions/apollo/helpers/gaia_state'
+require 'legion/extensions/apollo/helpers/entry_visibility'
 require 'legion/extensions/apollo/runners/knowledge'
 module Legion
   module Extensions
@@ -17,8 +16,7 @@ module Legion
           include Legion::Logging::Helper
           include Legion::Transport::Helper
           include Legion::Extensions::Apollo::Helpers::DataModels
-          include Legion::Extensions::Apollo::Helpers::GaiaState
-          include Legion::Extensions::Apollo::Helpers::RunnerContext
+          include Legion::Extensions::Apollo::Helpers::EntryVisibility
           extend self
 
           # The tool DSL is supplied by the host, which is optional for standalone clients.
@@ -43,7 +41,7 @@ module Legion
 
           def query(text:, limit: settings[:query][:default_limit], min_confidence: settings[:query][:default_min_confidence], tags: nil,
                     domain: nil, agent_id: 'unknown', **options)
-            return gaia_rejection if gaia_state?(payload: options.merge(tags: tags, text: text))
+            return entry_rejection if entry_restricted?(payload: options.merge(tags: tags, text: text))
 
             limit = Legion::Extensions::Apollo::Helpers::SearchInputs.normalize_limit(value: limit)
             if data_model_entry
@@ -59,7 +57,7 @@ module Legion
 
           def retrieve(text:, limit: settings[:query][:retrieval_limit], min_confidence: settings[:query][:default_min_confidence], tags: nil, domain: nil,
                        **options)
-            return gaia_rejection if gaia_state?(payload: options.merge(tags: tags, text: text))
+            return entry_rejection if entry_restricted?(payload: options.merge(tags: tags, text: text))
 
             limit = Legion::Extensions::Apollo::Helpers::SearchInputs.normalize_limit(value: limit)
             if data_model_entry
@@ -74,7 +72,7 @@ module Legion
           end
 
           def ingest(content:, content_type:, tags: [], source_agent: 'unknown', **options)
-            return gaia_rejection if gaia_state?(payload: options.merge(tags: tags, content: content))
+            return entry_rejection if entry_restricted?(payload: options.merge(tags: tags, content: content))
 
             if data_model_entry
               Legion::Extensions::Apollo::Runners::Knowledge.handle_ingest(content: content, content_type: content_type,
@@ -88,7 +86,7 @@ module Legion
           end
 
           def traverse(entry_id:, depth: settings[:graph][:default_depth], relation_types: nil, agent_id: 'unknown', **options)
-            return gaia_rejection if gaia_state?(payload: options)
+            return entry_rejection if entry_restricted?(payload: options)
 
             if data_model_entry
               Legion::Extensions::Apollo::Runners::Knowledge.handle_traverse(entry_id: entry_id, depth: depth,

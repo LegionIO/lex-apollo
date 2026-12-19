@@ -3,9 +3,8 @@
 require 'legion/llm'
 require 'legion/logging/helper'
 require 'legion/settings/helper'
-require 'legion/extensions/apollo/helpers/runner_context'
 require 'legion/extensions/apollo/helpers/data_models'
-require 'legion/extensions/apollo/helpers/gaia_state'
+require 'legion/extensions/apollo/helpers/entry_visibility'
 require 'legion/extensions/apollo/helpers/embedding'
 require 'legion/extensions/apollo/helpers/similarity'
 require 'legion/extensions/apollo/helpers/storage'
@@ -19,10 +18,9 @@ module Legion
           include Legion::Logging::Helper
           include Legion::Settings::Helper
           include Legion::Extensions::Apollo::Helpers::DataModels
-          include Legion::Extensions::Apollo::Helpers::GaiaState
+          include Legion::Extensions::Apollo::Helpers::EntryVisibility
           include Legion::Extensions::Apollo::Helpers::Embedding
           include Legion::Extensions::Apollo::Helpers::Similarity
-          include Legion::Extensions::Apollo::Helpers::RunnerContext
           extend self
 
           PENDING_ENTRIES = Queue.new
@@ -60,7 +58,7 @@ module Legion
             raise 'Apollo data is unavailable for contradiction scanning' if data_model_entry.nil?
 
             entry_model = data_model_entry
-            entry = gaia_visible_rows(dataset: entry_model.dataset).with_pk(entry_id)
+            entry = visible_entries(dataset: entry_model.dataset).with_pk(entry_id)
             return { success: true, contradictions: [] } unless entry && entry.status != 'archived'
 
             provenance = embedding_parse_provenance(value: entry[:embedding_provenance])

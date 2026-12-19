@@ -149,6 +149,20 @@ RSpec.describe Legion::Extensions::Apollo::Helpers::Writeback do
       end
     end
 
+    it 'applies the same policy to nested metadata, enrichments and private matches' do
+      expect(described_class).not_to receive(:writeback_build_payload)
+      expect(Legion::LLM::Call::Embeddings).not_to receive(:generate)
+      [{ 'incognito' => true }, { 'gaia:advisory' => {} }, { matches: [{ gaia_private: true }] },
+       { source_channel: 'gaia', access_scope: 'private' }, { tags: %w[partner interaction] }].each do |protected_input|
+        allow(base_request).to receive(:metadata).and_return(context: protected_input)
+        expect(described_class.evaluate_and_route(request: base_request, response: response))
+          .to include(skipped: true, reason: :private_gaia_state)
+        allow(base_request).to receive(:metadata).and_return({})
+        expect(described_class.evaluate_and_route(request: base_request, response: response, enrichments: { context: protected_input }))
+          .to include(skipped: true, reason: :private_gaia_state)
+      end
+    end
+
     it 'passes real generated vectors and original context to ingestion' do
       received = []
       knowledge = Module.new do

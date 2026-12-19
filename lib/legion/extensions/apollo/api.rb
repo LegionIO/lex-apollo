@@ -4,7 +4,7 @@ require 'sinatra/base' unless defined?(Sinatra)
 require 'legion/logging'
 require 'legion/json'
 require 'legion/extensions/apollo/helpers/data_models'
-require 'legion/extensions/apollo/helpers/gaia_state'
+require 'legion/extensions/apollo/helpers/entry_visibility'
 
 module Legion
   module Extensions
@@ -12,7 +12,7 @@ module Legion
       class Api < Sinatra::Base
         set :host_authorization, permitted: :any
         include Legion::Extensions::Apollo::Helpers::DataModels
-        include Legion::Extensions::Apollo::Helpers::GaiaState
+        include Legion::Extensions::Apollo::Helpers::EntryVisibility
         extend Legion::Extensions::Apollo::Helpers::DataModels
 
         class << self
@@ -58,12 +58,18 @@ module Legion
             body = request.body&.read
             return {} if body.nil? || body.empty?
 
-            json_parse(body)
+            payload = Legion::JSON.load(body)
+            halt 403, json_dump(entry_rejection) if entry_restricted?(payload: payload)
+            halt 400, json_dump({ error: 'JSON object required' }) unless payload.is_a?(Hash)
+
+            payload
           rescue Legion::JSON::ParseError => e
             handle_exception(e, level: :warn, operation: 'apollo.api.json_body')
-            halt 400, json_dump({ error: "invalid JSON: #{e.message}" })
+            halt 400, json_dump({ error: 'invalid JSON' })
           end
+        end
 
+        helpers do
           def apollo_request_identity(resolve_identity_id: false, **)
             identity = { identity_principal_id: nil, identity_id: nil, identity_canonical_name: nil }
             claims = env['legion.auth']
@@ -120,7 +126,6 @@ module Legion
         # Query knowledge (semantic search)
         post '/api/apollo/query' do
           req = json_body
-          halt 403, json_dump(gaia_rejection) if gaia_state?(payload: req)
           halt 400, json_dump({ error: 'query is required' }) unless req[:query]
 
           query_options = {
@@ -144,7 +149,6 @@ module Legion
         # Ingest knowledge
         post '/api/apollo/ingest' do
           req = json_body
-          halt 403, json_dump(gaia_rejection) if gaia_state?(payload: req)
           halt 400, json_dump({ error: 'content is required' }) unless req[:content]
           halt 400, json_dump({ error: 'content_type is required' }) unless req[:content_type]
           scope = req.fetch(:access_scope, 'global')
@@ -193,7 +197,6 @@ module Legion
         # Retrieve relevant (GAIA-compatible)
         post '/api/apollo/retrieve' do
           req = json_body
-          halt 403, json_dump(gaia_rejection) if gaia_state?(payload: req)
           halt 400, json_dump({ error: 'query is required' }) unless req[:query]
 
           retrieve_options = {

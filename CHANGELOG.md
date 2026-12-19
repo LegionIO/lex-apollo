@@ -3,13 +3,14 @@
 ## [0.4.55] - 2026-12-19
 
 ### Added
-- Rank in-process, explicitly approved reference excerpts for the same agent, human and project. Evidence stays private, separate from service retrieval, ingestion, embeddings and delivery.
+- Rank approved local excerpts with `Legion::Extensions::Apollo::Helpers::ReferenceEvidence.reference_evidence`. The caller supplies the scope and matching block. A missing matcher produces no evidence.
 
 ### Changed
-- Keep Apollo settings and privacy checks available when GAIA extends an individual runner. Require `legion-settings >= 1.4.2` for segment resolution and `legion-logging >= 1.5.0` for exception handling.
-- Preserve only the operation, error class and local handler location when reporting private failures. Exclude parser data, driver exceptions and nested causes from queued diagnostics.
+- Use native settings, logging and host runner helpers. Require `legion-settings >= 1.4.2` for segment resolution and `legion-logging >= 1.5.0` for exception handling.
+- Validate all five search schemas in the standalone suite without installing the host. Exercise the real MCP adapter separately in `spec/fixtures/apollo_search_tools.rb`.
+- Report the original exception and operation through the framework. Keep audit failure responses generic and omit request data from logging context.
 - `Legion::Extensions::Apollo::GaiaIntegration.publish_insight` and `Legion::Extensions::Apollo::GaiaIntegration.publishable?` accept `insight:` and honor the configured confidence and novelty gates.
-- Apply the same private context checks to graph requests before contacting the service.
+- Share Apollo entry visibility rules across HTTP, broker messages, runner calls, research writeback and graph queries.
 - Reject wrapped evidence and legacy owner digests before ranking or delivery. Report private audit failures as `audit_processing_failed` without exposing their content.
 
 ### Fixed

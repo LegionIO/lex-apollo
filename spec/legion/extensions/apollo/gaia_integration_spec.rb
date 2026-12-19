@@ -16,7 +16,7 @@ RSpec.describe Legion::Extensions::Apollo::GaiaIntegration do
     end
 
     it 'uses configured thresholds without overriding a zero gate' do
-      allow(described_class).to receive(:settings).and_return(confidence: { write_gate: 0.0, novelty_gate: 0.8 })
+      allow(Legion::Extensions::Apollo).to receive(:settings).and_return(confidence: { write_gate: 0.0, novelty_gate: 0.8 })
       expect(described_class.publishable?(insight: { confidence: 0.1, novelty: 0.9 })).to be(true)
       expect(described_class.publishable?(insight: { confidence: 0.9, novelty: 0.5 })).to be(false)
     end

@@ -3,7 +3,7 @@
 source 'https://rubygems.org'
 gemspec
 
-gem 'legionio', '>= 1.9.52', group: :test, require: false
+gem 'json_schemer', '~> 2.5', group: :test, require: false
 gem 'rubocop-legion'
 
 # PR checks place the exact companion revisions here before Bundler runs.

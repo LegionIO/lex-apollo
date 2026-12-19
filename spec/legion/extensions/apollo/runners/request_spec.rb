@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'delegate'
 require 'open3'
 require 'rbconfig'
 require 'legion/extensions/apollo/helpers/confidence'
@@ -54,9 +55,13 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Request do
       hide_const('Legion::Data::Model::Apollo')
       expect(Legion::Extensions::Apollo::Transport::Messages::Query).not_to receive(:new)
       expect(Legion::LLM::Call::Embeddings).not_to receive(:generate)
-      [described_class, Object.new.extend(described_class)].each do |receiver|
+      # A runner host extends the module and delegates its namespace lookups.
+      hosted = SimpleDelegator.new(described_class).extend(described_class)
+      [described_class, hosted].each do |receiver|
         expect(receiver.settings[:query]).to include(retrieval_limit: 3, default_min_confidence: 0.67)
-        expect(receiver.lex_filename).to eq('apollo')
+        expect(receiver.method(:settings).owner).to eq(Legion::Settings::Helper)
+        expect(receiver.method(:log).owner).to eq(Legion::Logging::Helper)
+        expect(receiver).not_to respond_to(:entry_restricted?)
         allow(receiver).to receive(:transport_session_open?).and_return(false)
         expect(receiver.retrieve(text: 'fixture', gaia_private: true)).to eq(success: false, error: 'private_gaia_state')
         expect(receiver).not_to have_received(:transport_session_open?)

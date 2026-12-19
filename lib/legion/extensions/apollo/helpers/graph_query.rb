@@ -1,31 +1,25 @@
 # frozen_string_literal: true
 
-require 'legion/extensions/apollo/helpers/gaia_state'
+require 'legion/extensions/apollo/helpers/entry_visibility'
 
 module Legion
   module Extensions
     module Apollo
       module Helpers
         module GraphQuery
-          include Legion::Extensions::Apollo::Helpers::GaiaState
+          include Legion::Extensions::Apollo::Helpers::EntryVisibility
 
           private
 
           def graph_build_traversal_sql(adapter:, relation_types: nil, requesting_principal_id: nil, **)
             type_filter = relation_types&.any? ? 'AND r.relation_type IN :relation_types' : ''
-            visibility = if requesting_principal_id
-                           "AND #{graph_access_scope_sql(qualified: true, global_only: requesting_principal_id.zero?)}"
-                         else
-                           ''
-                         end
-
-            visibility += " AND #{gaia_visible_sql(adapter: adapter, qualified: true)}"
+            visibility = entry_visibility_sql(adapter: adapter, qualified: true, requesting_principal_id: requesting_principal_id)
             <<~SQL
               WITH RECURSIVE graph AS (
                 SELECT e.id, e.content, e.content_type, e.confidence, e.tags, e.source_agent,
                        0 AS depth, CAST(1.0 AS double precision) AS activation
                 FROM apollo_entries e
-                WHERE e.id = :entry_id AND e.status != 'archived' #{visibility}
+                WHERE e.id = :entry_id AND e.status != 'archived' AND #{visibility}
 
                 UNION ALL
 
@@ -37,7 +31,7 @@ module Legion
                 JOIN apollo_entries e ON e.id = r.to_entry_id
                 WHERE g.depth < :depth
                   AND g.activation * :spread_factor * r.weight > :min_activation
-                  AND e.status != 'archived' #{visibility}
+                  AND e.status != 'archived' AND #{visibility}
               ), ranked AS (
                 SELECT graph.*,
                        ROW_NUMBER() OVER (PARTITION BY id ORDER BY activation DESC, depth ASC) AS activation_rank
@@ -54,13 +48,11 @@ module Legion
             raise ArgumentError, "unsupported Apollo adapter: #{adapter}" unless %i[postgres sqlite].include?(adapter)
 
             conditions = adapter == :postgres ? graph_semantic_postgres_conditions(**filters) : graph_semantic_sqlite_conditions(**filters)
-            conditions << gaia_visible_sql(adapter: adapter, qualified: true)
+            conditions << entry_visibility_sql(adapter: adapter, qualified: true, requesting_principal_id: filters[:requesting_principal_id])
             conditions.push('e.confidence >= :min_confidence', 'e.embedding IS NOT NULL')
             conditions << 'e.embedding_space_id = :embedding_space_id' if filters[:embedding_space_id]
             conditions << 'e.embedding_dimensions = :embedding_dimensions' if filters[:embedding_dimensions]
             conditions << 'e.knowledge_domain = :domain' if filters[:domain]
-            principal = filters[:requesting_principal_id]
-            conditions << graph_access_scope_sql(qualified: true, global_only: principal.zero?) if principal
             if filters[:access_scope]
               conditions << 'e.access_scope = :access_scope'
               if filters[:access_scope].to_s != 'global'
@@ -127,25 +119,6 @@ module Legion
               conditions << '(e.source_agent IS NULL OR e.source_agent NOT IN (SELECT value FROM json_each(:exclude_source_agents)))'
             end
             conditions
-          end
-
-          def graph_access_scope_sql(qualified: false, global_only: false, **)
-            prefix = qualified ? 'e.' : ''
-            return "#{prefix}access_scope = 'global'" if global_only
-
-            <<~SQL
-              (#{prefix}access_scope = 'global'
-               OR (#{prefix}access_scope = 'private'
-                   AND (#{prefix}identity_principal_id = :requesting_principal_id
-                        OR #{prefix}identity_id IN (SELECT id FROM identities WHERE principal_id = :requesting_principal_id)))
-               OR (#{prefix}access_scope = 'team'
-                   AND EXISTS (
-                     SELECT 1 FROM identity_group_memberships igm1
-                     JOIN identity_group_memberships igm2 ON igm1.group_id = igm2.group_id
-                     WHERE igm1.principal_id = :requesting_principal_id
-                       AND igm2.principal_id = #{prefix}identity_principal_id
-                   )))
-            SQL
           end
         end
       end

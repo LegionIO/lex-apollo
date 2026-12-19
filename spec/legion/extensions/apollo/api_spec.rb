@@ -246,7 +246,7 @@ RSpec.describe Legion::Extensions::Apollo::Api do
     end
 
     it 'rejects GAIA state for authenticated owners on the general knowledge endpoints' do
-      requests = %w[ingest query retrieve].map do |action|
+      requests = %w[ingest query retrieve traverse].map do |action|
         { path: "/api/apollo/#{action}", identity: 'mapped',
           body: { content: 'synthetic', content_type: 'observation', query: 'synthetic', tags: %w[bond attachment] } }
       end

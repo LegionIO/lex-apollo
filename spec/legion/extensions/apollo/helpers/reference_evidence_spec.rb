@@ -1,19 +1,16 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require 'legion/extensions/apollo/gaia_integration/reference_evidence'
+require 'legion/extensions/apollo/helpers/reference_evidence'
 
-RSpec.describe Legion::Extensions::Apollo::GaiaIntegration do
+RSpec.describe Legion::Extensions::Apollo::Helpers::ReferenceEvidence do
   let(:scope) { Digest::SHA256.hexdigest('local-only') }
-  let(:reference_class) { Class.new }
-  let(:matcher) { Class.new }
-  let(:first) { reference_class.new.freeze }
-  let(:second) { reference_class.new.freeze }
+  let(:first) { Object.new.freeze }
+  let(:second) { Object.new.freeze }
 
-  before do
-    stub_const('Legion::Apollo::Local::Reference', reference_class)
-    stub_const('Legion::Extensions::Knowledge::Helpers::LocalReference', matcher)
-    allow(matcher).to receive(:matches) do |scope:, reference:, **|
+  let(:matcher) do
+    lambda do |scope:, reference:, cues:, **|
+      expect(cues).to eq(%w[storage backups])
       next [] unless scope == self.scope
 
       if reference.equal?(first)
@@ -34,7 +31,24 @@ RSpec.describe Legion::Extensions::Apollo::GaiaIntegration do
   end
 
   def lookup(scope: self.scope, references: [first, second], **)
-    described_class.reference_evidence(scope: scope, references: references, cues: %w[storage backups], **)
+    described_class.reference_evidence(scope: scope, references: references, cues: %w[storage backups], **, &matcher)
+  end
+
+  it 'uses the caller-supplied matcher without discovering a provider or publishing a runner function' do
+    calls = []
+    response = described_class.reference_evidence(scope: scope, references: [first, second], cues: ['storage']) do |**input|
+      calls << input
+      []
+    end
+    expect(response).to eq([])
+    expect(calls).to eq([{ scope: scope, reference: first, cues: ['storage'] },
+                         { scope: scope, reference: second, cues: ['storage'] }])
+    expect(described_class.public_instance_methods(false)).to be_empty
+    expect(Legion::Extensions::Apollo::GaiaIntegration).not_to respond_to(:reference_evidence)
+  end
+
+  it 'does not yield a reference when the caller is over budget' do
+    expect { |probe| described_class.reference_evidence(scope: scope, references: [first] * 17, cues: ['storage'], &probe) }.not_to yield_control
   end
 
   it 'ranks cue coverage and rarity deterministically without counting duplicate references twice' do
@@ -52,7 +66,7 @@ RSpec.describe Legion::Extensions::Apollo::GaiaIntegration do
     expect(Legion::Extensions::Apollo::Runners::Knowledge).not_to receive(:retrieve_relevant)
     lookup.each do |row|
       expect(row[:gaia_private]).to be(true)
-      expect(described_class.publishable?(insight: row.merge(confidence: 0.99, novelty: 0.99))).to be(false)
+      expect(Legion::Extensions::Apollo::GaiaIntegration.publishable?(insight: row.merge(confidence: 0.99, novelty: 0.99))).to be(false)
     end
   end
 
@@ -63,7 +77,7 @@ RSpec.describe Legion::Extensions::Apollo::GaiaIntegration do
     expect(lookup(limit: 0)).to be_empty
     expect(lookup(limit: nil)).to be_empty
     expect(lookup(limit: 50).size).to eq(3)
-    hide_const('Legion::Extensions::Knowledge::Helpers::LocalReference')
-    expect(lookup).to be_empty
+    expect(lookup(references: [Object.new])).to be_empty
+    expect(described_class.reference_evidence(scope: scope, references: [first], cues: %w[storage])).to be_empty
   end
 end

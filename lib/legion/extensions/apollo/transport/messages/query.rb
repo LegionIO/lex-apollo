@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/transport/message'
-require 'legion/extensions/apollo/helpers/gaia_state'
+require 'legion/extensions/apollo/helpers/entry_visibility'
 
 module Legion
   module Extensions
@@ -9,7 +9,7 @@ module Legion
       module Transport
         module Messages
           class Query < Legion::Transport::Message
-            include Legion::Extensions::Apollo::Helpers::GaiaState
+            include Legion::Extensions::Apollo::Helpers::EntryVisibility
 
             def exchange
               Legion::Extensions::Apollo::Transport::Exchanges::Apollo
@@ -20,7 +20,7 @@ module Legion
             end
 
             def message(**)
-              raise ArgumentError, 'private_gaia_state' if gaia_state?(payload: @options)
+              raise ArgumentError, 'private_gaia_state' if entry_restricted?(payload: @options)
 
               @options.slice(:action, :query, :entry_id, :limit, :min_confidence, :status, :tags,
                              :domain, :agent_id, :requesting_principal_id, :tag_match, :exclude_source_agents,

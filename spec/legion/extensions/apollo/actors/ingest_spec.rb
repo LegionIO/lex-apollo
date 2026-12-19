@@ -2,7 +2,6 @@
 
 require 'spec_helper'
 
-$LOADED_FEATURES << 'legion/extensions/actors/subscription' unless $LOADED_FEATURES.include?('legion/extensions/actors/subscription')
 require 'legion/extensions/apollo/actors/ingest'
 require 'legion/extensions/apollo/actors/writeback_store'
 

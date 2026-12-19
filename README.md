@@ -127,7 +127,7 @@ Broker producers are trusted to supply database principal IDs. Missing or null r
 
 Traversal checks the seed and every hop: inaccessible and archived nodes cannot bridge into visible results. Mesh export includes only global confirmed entries. Migration 139 scopes active content-hash uniqueness to access scope and private/team owner; identical content may belong to different owners without rewriting its hash. Global entries share one global hash boundary. Archived copies are excluded from uniqueness.
 
-GAIA relationship state belongs on the owning agent. Apollo rejects reserved tracker tags and `gaia_private: true` before sending records to a model, broker, or shared database. The client and service inspect nested hashes and arrays, including reference matches and message content blocks. Cyclic requests and structures nested more than 100 levels deep are rejected. Mark personalized exchanges in request metadata to exclude them from research writeback and audit processing. The public knowledge endpoints reject private GAIA payloads with HTTP 403.
+Apollo's `Legion::Extensions::Apollo::Helpers::EntryVisibility` checks incoming records and filters stored entries before ranking and graph expansion. It rejects local-only records, reserved tracker tags, `incognito: true`, `gaia_private: true` and private enrichment keys. The same check examines nested metadata, matches and message content blocks. Cycles and nesting beyond 100 levels fail closed. Public knowledge endpoints return HTTP 403 for restricted inputs. A private or team entry with a verified owner still follows the ordinary Apollo access rules.
 
 Previously promoted entries carrying reserved GAIA tags are excluded from browse, semantic search, graph traversal, re-embedding, corroboration, and mesh export. These filters do not remove old database copies or recognize unmarked free text. Keep the client and service updated together so private records stay on the agent before transport.
 
@@ -209,20 +209,31 @@ Relations must meet the configured confidence gate, use a supported type, and co
 
 Relation deduplication is batch-local; repeated audit events are not an exactly-once delivery contract.
 
+GAS reports operational failures through the framework's `handle_exception` hook. The caller receives `audit_processing_failed` on phase failure. The original exception can contain parser or driver details, so restrict access to log destinations. Apollo does not add the audit contents to the diagnostic context.
+
 ### Private reference evidence
 
-`Legion::Extensions::Apollo::GaiaIntegration.reference_evidence` takes
-`scope:`, `references:`, `cues:` and optional `limit:`. It ranks matching
-paragraphs from up to 16 references approved with
-`Legion::Apollo::Local.approve_reference`. Each literal cue is weighted by
-its rarity among matching documents. The score describes relative coverage,
-without establishing correctness, consent or success of a goal.
+The host approves references and checks the active agent, owner and project.
+Apollo ranks the matching passages in memory. A host using `legion-apollo`
+and `lex-knowledge` can pass its scoped matcher directly.
 
-The optional `lex-knowledge` helper must be loaded. Missing support, invalid
-grants or no match return an empty array. There is no fallback to a shared
-store. At most three excerpts of up to 480 bytes each return to the trusted
-local caller. These excerpts are marked `gaia_private: true` and intended
-for owner review only. Never place them into prompts or broker payloads.
+```ruby
+require 'legion/extensions/apollo/helpers/reference_evidence'
+require 'legion/extensions/knowledge/helpers/local_reference'
+
+matches = Legion::Extensions::Apollo::Helpers::ReferenceEvidence.reference_evidence(
+  scope: scope, references: approved_references, cues: ['backup'], limit: 3,
+  &Legion::Extensions::Knowledge::Helpers::LocalReference.method(:matches)
+)
+```
+
+The block receives `scope:`, `reference:` and `cues:` and returns an array of
+approved matches. Each match supplies `id`, `document_id`, `matched_cues`,
+`line`, `offset` and the original excerpt. The helper accepts at most 16
+references and returns up to three passages. It returns an empty array
+without a matcher, valid budget or matching passage. There is no fallback
+to a shared service. Scores weight cues by rarity among matching documents.
+Keep the returned `gaia_private: true` passages local for owner review.
 
 ### GAIA Tick Integration
 
@@ -253,6 +264,16 @@ Defaults live in `Apollo.default_settings`; maintenance owns decay and the priva
 - `legion-llm >= 0.16.10`, with an available routed embedding provider
 
 ## Development
+
+The standalone test bundle uses `json_schemer` to validate the input schemas
+declared by all five search runners. It needs no LegionIO host or MCP server.
+The test harness records the runner definitions and checks the limits and
+filters that reach semantic search.
+
+For the host integration check, run `ruby spec/fixtures/apollo_search_tools.rb`
+in a fresh process with LegionIO, its MCP adapter, and the candidate Apollo
+gem installed. The fixture exercises native runner discovery, extension
+settings, and MCP input validation with isolated search and embedding backends.
 
 PR checks run the full Ruby 3.4/4.0 suite, RuboCop, and Bundler Audit against the same Gemfile. `.github/actions/setup-ruby/action.yml` checks published companion versions before Bundler runs and checks out the exact schema/provenance commits under `tmp/ci-dependencies/` only while their required releases are unavailable. Each dependency automatically returns to RubyGems once published; main, scheduled, and release builds always use published gems.
 
