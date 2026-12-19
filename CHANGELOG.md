@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.4.53] - 2026-12-18
+
+### Added
+- Rank in-process, explicitly approved reference excerpts for the same agent, human and project. Evidence stays private, separate from service retrieval, ingestion, embeddings and delivery.
+
+### Changed
+- Keep Apollo settings and privacy checks available when GAIA extends an individual runner. Require `legion-settings >= 1.4.2` for segment resolution and `legion-logging >= 1.5.0` for exception handling.
+- Preserve only the operation, error class and local handler location when reporting private failures. Exclude parser data, driver exceptions and nested causes from queued diagnostics.
+- `Legion::Extensions::Apollo::GaiaIntegration.publish_insight` and `Legion::Extensions::Apollo::GaiaIntegration.publishable?` accept `insight:` and honor the configured confidence and novelty gates.
+- Apply the same private context checks to graph requests before contacting the service.
+- Reject wrapped evidence and legacy owner digests before ranking or delivery. Report private audit failures as `audit_processing_failed` without exposing their content.
+
+### Fixed
+- Reject GAIA relationship snapshots and private partner context before shared ingestion, model calls, broker publication, and automatic research writeback.
+- Exclude legacy tracker entries from browse, semantic ranking, every traversal hop, mesh redistribution, corroboration and document re-embedding.
+
 ## [0.4.51] - 2026-12-16
 
 ### Fixed

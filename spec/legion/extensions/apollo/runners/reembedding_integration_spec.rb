@@ -26,6 +26,7 @@ RSpec.describe 'Apollo reembedding and space isolation' do
         Float :confidence
         String :tags
         String :source_agent
+        String :source_channel
         String :source_context
         String :knowledge_domain
         Integer :access_count, default: 0

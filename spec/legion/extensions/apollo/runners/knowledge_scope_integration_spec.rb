@@ -24,6 +24,7 @@ RSpec.describe 'Apollo knowledge access boundaries' do
         Float :confidence
         String :tags
         String :source_agent
+        String :source_channel
         String :knowledge_domain
         String :source_context
         String :embedding

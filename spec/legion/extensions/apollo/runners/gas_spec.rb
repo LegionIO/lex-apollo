@@ -46,6 +46,14 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Gas do
     end
   end
 
+  it 'excludes marked partner exchanges before invoking a model, even when audit ingestion is enabled' do
+    expect(described_class).not_to receive(:gas_phase_comprehend)
+    expect(Legion::LLM).not_to receive(:started?)
+    [audit_event.merge(gaia_private: true), audit_event.merge(metadata: { gaia_private: true })].each do |event|
+      expect(described_class.process(**event)).to include(success: true, phases_completed: 0, reason: 'unsafe_audit_event')
+    end
+  end
+
   it 'does not deposit the raw response when the LLM is unavailable' do
     allow(Legion::LLM).to receive(:started?).and_return(false)
     expect(Legion::Extensions::Apollo::Runners::Knowledge).not_to receive(:handle_ingest)
@@ -66,6 +74,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Gas do
     result = described_class.process(**audit_event)
 
     expect(result).to include(success: true, phases_completed: 5, facts: 1)
+    expect(result).not_to have_key(:anticipations)
     expect(result[:deposited]).to include(deposited: 1, failed: 0, facts: 1)
     expect(Legion::Extensions::Apollo::Runners::Knowledge).to have_received(:retrieve_relevant)
       .with(hash_including(requesting_principal_id: 42))
@@ -99,7 +108,54 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Gas do
     expect(result[:deposited]).to include(deposited: 0, failed: 1)
   end
 
+  it 'propagates programming errors during audit processing' do
+    allow(Legion::LLM).to receive(:started?).and_return(true)
+    allow(described_class).to receive(:gas_llm_comprehend).and_raise(NoMethodError, 'missing implementation')
+    expect { described_class.process(**audit_event) }.to raise_error(NoMethodError, 'missing implementation')
+  end
+
+  it 'detaches the original JSON bytes and cause from a queued audit failure' do
+    allow(Legion::LLM).to receive(:started?).and_return(true)
+    allow(described_class).to receive(:gas_llm_comprehend) { Legion::JSON.load('synthetic private document') }
+    expect(described_class).to receive(:handle_exception) do |error, level:, operation:, **|
+      expect(error).to be_a(Legion::Extensions::Apollo::Helpers::GaiaState::PrivateError)
+      expect(error.message).to include('Legion::JSON::ParseError')
+      expect(error.cause).to be_nil
+      expect(error.instance_variables).to be_empty
+      expect(error.backtrace).to contain_exactly(match(/\Agas\.rb:\d+:/))
+      expect(Marshal.dump(error)).not_to include('synthetic private document')
+      expect(level).to eq(:error)
+      expect(operation).to eq(:apollo_gas_process)
+    end
+    expect(described_class.process(**audit_event)).to include(success: false, error: 'audit_processing_failed')
+  end
+
+  it 'preserves deposit failure counts without retaining the driver exception' do
+    original = Sequel::DatabaseError.new('synthetic private entry')
+    original.wrapped_exception = IOError.new('synthetic database message')
+    original.set_backtrace(['/private/context/driver.rb:9:in synthetic_failure'])
+    allow(Legion::Extensions::Apollo::Runners::Knowledge).to receive(:handle_ingest).and_raise(original)
+    expect(described_class).to receive(:handle_exception) do |error, level:, operation:, **|
+      expect(error.message).to include('Sequel::DatabaseError')
+      expect(error.cause).to be_nil
+      expect(error.instance_variables).to be_empty
+      expect(error.backtrace).to contain_exactly(match(/\Agas\.rb:\d+:/))
+      expect(Marshal.dump(error)).not_to include('synthetic private entry', 'synthetic database message', '/private/context')
+      expect(level).to eq(:warn)
+      expect(operation).to eq(:apollo_gas_deposit_entry)
+    end
+    result = described_class.send(:gas_phase_deposit, facts: [{ content: 'synthetic fact', content_type: :fact }],
+                                  relations: [], synthesis: [], audit_event: audit_event)
+    expect(result).to include(deposited: 0, failed: 1, facts: 0)
+  end
+
   it 'returns a structured failure when a dependency raises' do
+    expect(described_class).to receive(:handle_exception) do |error, level:, operation:, **|
+      expect(error.message).not_to include('retrieval unavailable')
+      expect(error.backtrace).not_to be_empty
+      expect(level).to eq(:error)
+      expect(operation).to eq(:apollo_gas_process)
+    end
     allow(Legion::Extensions::Apollo::Runners::Knowledge).to receive(:retrieve_relevant)
       .and_raise(IOError, 'retrieval unavailable')
     allow(Legion::LLM).to receive(:started?).and_return(true)
@@ -108,6 +164,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Gas do
 
     result = described_class.process(**audit_event)
 
-    expect(result).to include(success: false, phases_completed: 0, error: 'retrieval unavailable')
+    expect(result).to include(success: false, phases_completed: 0, error: 'audit_processing_failed')
+    expect(result.to_s).not_to include('retrieval unavailable')
   end
 end

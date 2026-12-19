@@ -32,6 +32,7 @@ RSpec.describe 'Apollo corroboration persistence' do
         Integer :identity_id
         String :source_provider
         String :source_channel
+        String :tags
         String :embedding
         String :embedding_space_id
         Integer :embedding_dimensions

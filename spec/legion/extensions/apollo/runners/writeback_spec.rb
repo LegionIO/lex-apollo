@@ -17,6 +17,17 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Writeback do
       context: { request_id: 'request' }, source_model: 'producer-model' }
   end
 
+  it 'rejects GAIA records before vectorization or delivery' do
+    expect(Legion::Extensions::Apollo::Runners::Embedding).not_to receive(:document)
+    expect(Legion::Extensions::Apollo::Transport::Messages::Writeback).not_to receive(:new)
+    protected_payload = payload.merge(tags: %w[bond calibration])
+    [described_class, Object.new.extend(described_class)].each do |receiver|
+      expect(receiver.handle_vectorize(**protected_payload)).to include(success: false, error: 'private_gaia_state')
+      expect(receiver.writeback_deliver(payload: protected_payload, has_embedding: true))
+        .to include(success: false, error: 'private_gaia_state')
+    end
+  end
+
   it 'forwards supplied document vectors to the store route through real isolated transport' do
     script = <<~'RUBY'
       require 'legion/settings'

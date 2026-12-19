@@ -5,7 +5,9 @@ require 'legion/llm/inference/steps/classification'
 require 'legion/logging/helper'
 require 'legion/settings/helper'
 require 'legion/json'
+require 'legion/extensions/apollo/helpers/runner_context'
 require 'legion/extensions/apollo/helpers/data_models'
+require 'legion/extensions/apollo/helpers/gaia_state'
 require 'legion/extensions/apollo/runners/entity_extractor'
 require 'legion/extensions/apollo/runners/knowledge'
 
@@ -17,7 +19,9 @@ module Legion
           include Legion::Logging::Helper
           include Legion::JSON::Helper
           include Legion::Settings::Helper
-          extend Legion::Extensions::Apollo::Helpers::DataModels
+          include Legion::Extensions::Apollo::Helpers::DataModels
+          include Legion::Extensions::Apollo::Helpers::GaiaState
+          include Legion::Extensions::Apollo::Helpers::RunnerContext
 
           RELATION_TYPES = %w[
             similar_to contradicts depends_on causes
@@ -32,7 +36,7 @@ module Legion
               return { success: true, phases_completed: 0, reason: 'no content' }
             end
             return { success: true, phases_completed: 0, reason: 'disabled' } unless settings[:gas][:enabled] == true
-            return { success: true, phases_completed: 0, reason: 'unsafe_audit_event' } unless gas_persistable_event?(audit_event)
+            return { success: true, phases_completed: 0, reason: 'unsafe_audit_event' } unless gas_persistable_event?(event: audit_event)
             return { success: true, phases_completed: 0, reason: 'llm_unavailable' } unless Legion::LLM.started?
 
             log.debug("GAS process start request_id=#{audit_event[:request_id] || 'nil'} messages=#{Array(audit_event[:messages]).size} response_length=#{audit_event[:response_content].to_s.length}") # rubocop:disable Layout/LineLength
@@ -52,11 +56,13 @@ module Legion
               synthesis:        synthesis.length,
               deposited:        deposit_result
             }
-            log.info("GAS process complete facts=#{result[:facts]} entities=#{result[:entities]} relations=#{result[:relations]} synthesis=#{result[:synthesis]}") # rubocop:disable Layout/LineLength
+            log.info("GAS process complete facts=#{result[:facts]} entities=#{result[:entities]} " \
+                     "relations=#{result[:relations]} synthesis=#{result[:synthesis]}")
             result
-          rescue StandardError => e
-            handle_exception(e, level: :error, operation: 'apollo.gas.process')
-            { success: false, phases_completed: 0, error: e.message }
+          rescue IOError, SystemCallError, Sequel::Error, Legion::JSON::ParseError, Legion::LLM::LLMError => e
+            failure = Legion::Extensions::Apollo::Helpers::GaiaState::PrivateError.new(error_class: e.class.name)
+            handle_exception(failure, level: :error, operation: :apollo_gas_process)
+            { success: false, phases_completed: 0, error: 'audit_processing_failed' }
           end
 
           private
@@ -65,7 +71,8 @@ module Legion
             event[:messages]&.any? == true && !event[:response_content].nil?
           end
 
-          def gas_persistable_event?(event)
+          def gas_persistable_event?(event:, **)
+            return false if gaia_state?(payload: event)
             return false unless event[:access_scope].to_s == 'private'
             return false unless event[:identity_principal_id].is_a?(Integer) && event[:identity_principal_id].positive?
             return false unless event[:content_sanitized] == true
@@ -75,11 +82,10 @@ module Legion
 
           def gas_sensitive_content?(content)
             text = content.to_s
-            classification = Legion::LLM::Inference::Steps::Classification
-            classification::PII_PATTERNS.each_value do |pattern|
+            Legion::LLM::Inference::Steps::Classification::PII_PATTERNS.each_value do |pattern|
               return true if text.match?(pattern)
             end
-            classification::PHI_KEYWORDS.any? { |keyword| text.downcase.include?(keyword) }
+            Legion::LLM::Inference::Steps::Classification::PHI_KEYWORDS.any? { |keyword| text.downcase.include?(keyword) }
           end
 
           # Phase 1: Comprehend - extract typed facts from the exchange
@@ -149,13 +155,7 @@ module Legion
                   counts[:skipped_sensitive] = counts.fetch(:skipped_sensitive, 0) + 1
                   next
                 end
-                context = { source_request_id: audit_event[:request_id] }
-                if kind == :synthesis
-                  context[:source_indices] = Array(item[:source_indices])
-                  context[:source_entry_ids] = context[:source_indices].filter_map do |source_index|
-                    fact_ids[source_index] if source_index.is_a?(Integer) && source_index.between?(0, facts.size - 1)
-                  end.uniq
-                end
+                context = gas_source_context(kind: kind, item: item, fact_ids: fact_ids, request_id: audit_event[:request_id])
                 result = Legion::Extensions::Apollo::Runners::Knowledge.handle_ingest(
                   content: item[:content], content_type: item[:content_type].to_s,
                   tags: %w[gas auto_extracted], source_agent: 'gas_pipeline',
@@ -175,14 +175,26 @@ module Legion
                 fact_ids[index] = result[:entry_id]
                 ids = (source_ids[item[:content]] ||= [])
                 ids << result[:entry_id] unless ids.include?(result[:entry_id])
-              rescue StandardError => e
+              rescue IOError, SystemCallError, Sequel::Error, Legion::JSON::ParseError, Legion::LLM::LLMError => e
                 counts[:failed] += 1
-                handle_exception(e, level: :warn, operation: 'apollo.gas.phase_deposit_entry')
+                failure = Legion::Extensions::Apollo::Helpers::GaiaState::PrivateError.new(error_class: e.class.name)
+                handle_exception(failure, level: :warn, operation: :apollo_gas_deposit_entry)
               end
             end
             counts.merge!(gas_deposit_relations(relations: relations, source_ids: source_ids))
             log.info("GAS phase_deposit deposited=#{counts[:deposited]} failed=#{counts[:failed]} relations=#{counts[:relations]} relations_failed=#{counts[:relations_failed]}") # rubocop:disable Layout/LineLength
             counts
+          end
+
+          def gas_source_context(kind:, item:, fact_ids:, request_id:, **)
+            context = { source_request_id: request_id }
+            return context unless kind == :synthesis
+
+            indices = Array(item[:source_indices])
+            entry_ids = indices.filter_map do |index|
+              fact_ids[index] if index.is_a?(Integer) && index.between?(0, fact_ids.size - 1)
+            end
+            context.merge(source_indices: indices, source_entry_ids: entry_ids.uniq)
           end
 
           def gas_deposit_relations(relations:, source_ids:)
@@ -220,9 +232,10 @@ module Legion
               relation_model.create(from_entry_id: source.id, to_entry_id: target.id, relation_type: type,
                                     weight: weight, source_agent: 'gas_pipeline')
               counts[:relations] += 1
-            rescue StandardError => e
+            rescue IOError, SystemCallError, Sequel::Error => e
               counts[:relations_failed] += 1
-              handle_exception(e, level: :warn, operation: 'apollo.gas.phase_deposit_relation')
+              failure = Legion::Extensions::Apollo::Helpers::GaiaState::PrivateError.new(error_class: e.class.name)
+              handle_exception(failure, level: :warn, operation: :apollo_gas_deposit_relation)
             end
             counts
           end

@@ -97,6 +97,69 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
     end
   end
 
+  describe 'GAIA state boundaries' do
+    include_context 'persisted knowledge'
+
+    it 'keeps graph visibility and storage helpers available on hosted and direct readers' do
+      persisted_entry(content: 'protected', tags: Legion::JSON.dump(%w[gaia response-attribution]))
+      visible = persisted_entry(content: 'visible')
+      expect(Legion::LLM::Call::Embeddings).not_to receive(:generate)
+
+      [runner, Object.new.extend(described_class)].each do |receiver|
+        expect(receiver.handle_query(query: '')[:entries]).to contain_exactly(include(id: visible.id))
+        expect(receiver).not_to respond_to(:gaia_state?)
+      end
+    end
+
+    it 'stops tagged writes and lookups before invoking any embedding provider' do
+      expect(Legion::LLM::Call::Embeddings).not_to receive(:generate)
+      [%w[gaia response-attribution], %w[bond calibration], %w[partner preference], %w[self-knowledge behavior],
+       %w[theory_of_mind agent_model], %w[gaia_lifecycle], %w[gaia_calibration], %w[partner:person],
+       %w[owner:person], %w[partner_interaction], %w[one two three four five six gaia_private]].each do |tags|
+        expect(runner.handle_ingest(content: 'synthetic tracker', tags: tags))
+          .to include(success: false, error: 'private_gaia_state')
+        expect(runner.retrieve_relevant(query: 'synthetic tracker', tags: tags))
+          .to include(success: false, error: 'private_gaia_state')
+      end
+      expect(runner.handle_ingest(content: 'synthetic tracker', metadata: { 'gaia_private' => true }))
+        .to include(success: false, error: 'private_gaia_state')
+      expect(runner.handle_ingest(content: 'synthetic tracker', context: { 'tags' => %w[self-knowledge bond] }))
+        .to include(success: false, error: 'private_gaia_state')
+      expect(runner.handle_traverse(entry_id: 1, context: { gaia_private: true }))
+        .to include(success: false, error: 'private_gaia_state')
+      expect(runner.related_entries(entry_id: 1, metadata: { incognito: true }))
+        .to include(success: false, error: 'private_gaia_state')
+      expect(entry_model.count).to eq(0)
+    end
+
+    it 'blocks nested reference evidence before normalization or embedding' do
+      expect(Legion::LLM::Call::Embeddings).not_to receive(:generate)
+      evidence = { available: true, matches: [{ gaia_private: true, excerpt: 'synthetic excerpt' }] }
+      expect(runner.handle_ingest(content: evidence)).to include(success: false, error: 'private_gaia_state')
+      expect(runner.store_knowledge(content: 'fixture', content_type: :fact, context: evidence))
+        .to include(success: false, error: 'private_gaia_state')
+      expect(runner.retrieve_relevant(query: [evidence])).to include(success: false, error: 'private_gaia_state')
+      expect(runner.query_knowledge(query: 'fixture', context: { evidence: evidence }))
+        .to include(success: false, error: 'private_gaia_state')
+      expect(entry_model.count).to eq(0)
+    end
+
+    it 'does not browse, export, refresh or re-embed legacy GAIA rows' do
+      allow(Legion::Data).to receive(:connection).and_return(database)
+      hidden = persisted_entry(content: 'legacy', tags: '["self-knowledge","bond"]', embedding: nil,
+                               embedding_space_id: nil, embedding_provenance: nil)
+      visible = persisted_entry(content: 'visible')
+      expect(Legion::LLM::Call::Embeddings).not_to receive(:generate)
+      expect(runner.handle_query(query: '')[:entries]).to contain_exactly(include(id: visible.id))
+      expect(runner.prepare_mesh_export(target_domain: 'general')[:entries]).to contain_exactly(include(id: visible.id))
+      expect(runner.handle_ingest(content: 'duplicate', content_hash: hidden.content_hash))
+        .to include(success: false, error: 'private_gaia_state')
+      expect(Legion::Extensions::Apollo::Runners::Maintenance.reembed_entries)
+        .to include(success: true, scanned: 0, updated: 0)
+      expect(hidden.refresh.confidence).to eq(0.8)
+    end
+  end
+
   describe '#store_knowledge' do
     it 'returns a message payload hash' do
       result = runner.store_knowledge(
@@ -204,6 +267,16 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
 
     context 'when Apollo data is not available' do
       before { hide_const('Legion::Data::Model::Apollo') if defined?(Legion::Data::Model::Apollo) }
+
+      it 'rejects private ingestion and reports missing data for public calls on both receivers' do
+        expect(Legion::LLM::Call::Embeddings).not_to receive(:generate)
+        [runner, Object.new.extend(described_class)].each do |receiver|
+          expect(receiver.handle_ingest(content: 'fixture', tags: %w[bond attachment]))
+            .to eq(success: false, error: 'private_gaia_state')
+          expect(receiver.handle_ingest(content: 'fixture')).to eq(success: false, error: 'apollo_data_not_available')
+          expect(receiver.handle_query(query: 'fixture')).to eq(success: false, error: 'apollo_data_not_available')
+        end
+      end
 
       it 'returns a structured error' do
         result = host.handle_ingest(content: 'test', content_type: 'fact')
@@ -556,7 +629,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
     context 'when Apollo data is available' do
       let(:mock_entry_class) { double('Apollo::Entry') }
       let(:mock_access_log_class) { double('Apollo::AccessLog') }
-      let(:mock_db) { double('db') }
+      let(:mock_db) { double('db', database_type: :postgres) }
       let(:traversal_results) do
         [{ id: 'uuid-1', content: 'root', content_type: 'fact',
            confidence: 0.8, tags: ['ruby'], source_agent: 'agent-1',
@@ -637,6 +710,8 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
       end
 
       it 'returns the count of redistributed entries' do
+        persisted_entry(content: 'legacy', source_agent: 'departed-2', tags: '["partner_interaction"]')
+        persisted_entry(content: 'private', source_agent: 'departed-2', access_scope: 'private', identity_principal_id: 7)
         result = host.redistribute_knowledge(agent_id: 'departed-2')
         expect(result[:success]).to be true
         expect(result[:redistributed]).to eq(1)

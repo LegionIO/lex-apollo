@@ -4,6 +4,7 @@ require 'sinatra/base' unless defined?(Sinatra)
 require 'legion/logging'
 require 'legion/json'
 require 'legion/extensions/apollo/helpers/data_models'
+require 'legion/extensions/apollo/helpers/gaia_state'
 
 module Legion
   module Extensions
@@ -11,6 +12,7 @@ module Legion
       class Api < Sinatra::Base
         set :host_authorization, permitted: :any
         include Legion::Extensions::Apollo::Helpers::DataModels
+        include Legion::Extensions::Apollo::Helpers::GaiaState
         extend Legion::Extensions::Apollo::Helpers::DataModels
 
         class << self
@@ -118,6 +120,7 @@ module Legion
         # Query knowledge (semantic search)
         post '/api/apollo/query' do
           req = json_body
+          halt 403, json_dump(gaia_rejection) if gaia_state?(payload: req)
           halt 400, json_dump({ error: 'query is required' }) unless req[:query]
 
           query_options = {
@@ -141,6 +144,7 @@ module Legion
         # Ingest knowledge
         post '/api/apollo/ingest' do
           req = json_body
+          halt 403, json_dump(gaia_rejection) if gaia_state?(payload: req)
           halt 400, json_dump({ error: 'content is required' }) unless req[:content]
           halt 400, json_dump({ error: 'content_type is required' }) unless req[:content_type]
           scope = req.fetch(:access_scope, 'global')
@@ -189,6 +193,7 @@ module Legion
         # Retrieve relevant (GAIA-compatible)
         post '/api/apollo/retrieve' do
           req = json_body
+          halt 403, json_dump(gaia_rejection) if gaia_state?(payload: req)
           halt 400, json_dump({ error: 'query is required' }) unless req[:query]
 
           retrieve_options = {
