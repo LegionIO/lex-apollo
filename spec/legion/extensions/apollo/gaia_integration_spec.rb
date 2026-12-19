@@ -39,6 +39,24 @@ RSpec.describe Legion::Extensions::Apollo::GaiaIntegration do
   end
 
   describe '.handle_mesh_departure' do
+    it 'uses the configured critical threshold only for domains with no remaining expert' do
+      Sequel.sqlite do |db|
+        db.create_table(:expertise) do
+          primary_key :id
+          String :domain
+          String :agent_id
+        end
+        model = Class.new(Sequel::Model(db[:expertise]))
+        allow(described_class).to receive(:data_model_expertise).and_return(model)
+        %w[storage compute networking].each { |domain| model.create(domain: domain, agent_id: 'retiring') }
+        model.create(domain: 'storage', agent_id: 'remaining')
+        expect(described_class.handle_mesh_departure(agent_id: 'retiring')).to include(severity: :warning)
+        allow(Legion::Extensions::Apollo).to receive(:settings).and_return(expertise: { critical_domain_threshold: 1 })
+        expect(described_class.handle_mesh_departure(agent_id: 'retiring'))
+          .to include(severity: :critical, domains_at_risk: contain_exactly('compute', 'networking'))
+      end
+    end
+
     it 'returns nil when canonical expertise model is unavailable' do
       expect(described_class.handle_mesh_departure(agent_id: 'test')).to be_nil
     end

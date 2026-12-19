@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/logging'
+require 'legion/extensions/apollo/settings'
 require 'legion/extensions/apollo/helpers/confidence'
 require 'legion/extensions/apollo/helpers/similarity'
 require 'legion/extensions/apollo/helpers/graph_query'

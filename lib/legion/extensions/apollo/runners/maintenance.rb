@@ -151,15 +151,17 @@ module Legion
               return { success: false, error: 'apollo_data_not_available' }
             end
 
+            policy = Legion::Extensions::Apollo.policy(section: :corroboration, configured: settings)
             visible = visible_entries(dataset: entry_model.dataset)
-            candidates = visible.where(status: 'candidate').exclude(embedding: nil).exclude(embedding_space_id: nil).order(:id).limit(100).all
+            candidates = visible.where(status: 'candidate').exclude(embedding: nil).exclude(embedding_space_id: nil)
+                                .order(:id).limit(policy[:candidate_limit]).all
             confirmed_ids = visible.where(status: 'confirmed').select_map(:id)
             log.debug("Apollo Maintenance.check_corroboration candidates=#{candidates.size} confirmed=#{confirmed_ids.size}")
 
             promoted = 0
             candidates.each_with_index do |candidate, index|
-              match = maintenance_corroboration_match_for(candidate: candidate, evidence_ids: confirmed_ids) ||
-                      maintenance_bootstrap_match_for(candidate: candidate, candidates: candidates, candidate_index: index)
+              match = maintenance_corroboration_match_for(candidate: candidate, evidence_ids: confirmed_ids, limit: policy[:evidence_limit]) ||
+                      maintenance_bootstrap_match_for(candidate: candidate, candidates: candidates, candidate_index: index, limit: policy[:evidence_limit])
               next unless match
 
               bootstrap = !confirmed_ids.include?(match.id)
@@ -177,7 +179,7 @@ module Legion
                   to_entry_id:   match.id,
                   relation_type: 'similar_to',
                   source_agent:  'system:corroboration',
-                  weight:        Legion::Extensions::Apollo.settings[:corroboration][:relation_weight]
+                  weight:        policy[:relation_weight]
                 )
               end
               promoted += 1
@@ -190,7 +192,8 @@ module Legion
             { success: false, error: e.message }
           end
 
-          def reembed_entries(limit: 100, after_id: nil, from_space_id: nil, legacy_only: true, **routing)
+          def reembed_entries(limit: Legion::Extensions::Apollo.policy(section: :maintenance)[:reembed_limit],
+                              after_id: nil, from_space_id: nil, legacy_only: true, **routing)
             return { success: false, error: 'apollo_data_not_available' } if data_model_entry.nil?
             return { success: false, error: 'invalid_limit' } unless limit.is_a?(Integer) && limit.between?(1, 1000)
             return { success: false, error: 'invalid_legacy_only' } unless [true, false].include?(legacy_only)
@@ -252,7 +255,7 @@ module Legion
             { success: true, decayed: decayed, archived: archived, alpha: alpha, threshold: min_confidence, min_age_hours: min_age_hours }
           end
 
-          def maintenance_corroboration_match_for(candidate:, evidence_ids:, **)
+          def maintenance_corroboration_match_for(candidate:, evidence_ids:, limit:, **)
             return nil if evidence_ids.empty?
 
             scope = candidate.access_scope || 'global'
@@ -274,12 +277,12 @@ module Legion
               )
             end
 
-            evidence.limit(500).find { |entry| maintenance_corroborates?(candidate: candidate, entry: entry) }
+            evidence.limit(limit).find { |entry| maintenance_corroborates?(candidate: candidate, entry: entry) }
           end
 
-          def maintenance_bootstrap_match_for(candidate:, candidates:, candidate_index:)
+          def maintenance_bootstrap_match_for(candidate:, candidates:, candidate_index:, limit:)
             evidence_ids = candidates.drop(candidate_index + 1).map(&:id)
-            maintenance_corroboration_match_for(candidate: candidate, evidence_ids: evidence_ids)
+            maintenance_corroboration_match_for(candidate: candidate, evidence_ids: evidence_ids, limit: limit)
           end
 
           def maintenance_corroborates?(candidate:, entry:, **)

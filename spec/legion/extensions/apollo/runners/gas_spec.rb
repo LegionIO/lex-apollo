@@ -37,6 +37,12 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Gas do
     expect(described_class.process(**audit_event)).to include(success: true, phases_completed: 0, reason: 'disabled')
   end
 
+  it 'stays disabled before extension defaults are installed' do
+    allow(described_class).to receive(:settings).and_return({})
+    expect(Legion::LLM).not_to receive(:started?)
+    expect(described_class.process(**audit_event)).to include(success: true, phases_completed: 0, reason: 'disabled')
+  end
+
   it 'rejects audit events without explicit private ownership and sanitized content' do
     expect(Legion::Extensions::Apollo::Runners::Knowledge).not_to receive(:handle_ingest)
 

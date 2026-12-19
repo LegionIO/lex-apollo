@@ -3,6 +3,7 @@
 require 'legion/data'
 require 'legion/llm'
 require 'legion/settings/helper'
+require 'legion/extensions/apollo/settings'
 
 module Legion
   module Extensions
@@ -18,7 +19,7 @@ module Legion
           end
 
           def capability_can_write?
-            settings[:data][:apollo_write] == true && Legion::Data.can_write?(:apollo_entries)
+            Legion::Extensions::Apollo.policy(section: :data, configured: settings)[:apollo_write] == true && Legion::Data.can_write?(:apollo_entries)
           end
         end
       end

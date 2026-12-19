@@ -82,7 +82,8 @@ module Legion
             }
           end
 
-          def query_knowledge(query:, limit: settings[:query][:default_limit], min_confidence: settings[:query][:default_min_confidence],
+          def query_knowledge(query:, limit: Legion::Extensions::Apollo.policy(section: :query, configured: settings)[:default_limit],
+                              min_confidence: Legion::Extensions::Apollo.policy(section: :query, configured: settings)[:default_min_confidence],
                               status: %i[confirmed candidate], tags: nil, **options)
             return entry_rejection if entry_restricted?(payload: options.merge(tags: tags, query: query))
 
@@ -103,7 +104,8 @@ module Legion
             }
           end
 
-          def related_entries(entry_id:, relation_types: nil, depth: settings[:graph][:default_depth], **options)
+          def related_entries(entry_id:, relation_types: nil,
+                              depth: Legion::Extensions::Apollo.policy(section: :graph, configured: settings)[:default_depth], **options)
             return entry_rejection if entry_restricted?(payload: options)
 
             log.debug("Apollo Knowledge.related_entries entry_id=#{entry_id} depth=#{depth} relation_types=#{Array(relation_types).join(',')} data_available=#{!data_model_entry.nil?}") # rubocop:disable Layout/LineLength
@@ -207,8 +209,9 @@ module Legion
             { success: false, error: e.message }
           end
 
-          def handle_query(query:, limit: settings[:query][:default_limit], # rubocop:disable Metrics/ParameterLists
-                           min_confidence: settings[:query][:default_min_confidence],
+          def handle_query(query:, # rubocop:disable Metrics/ParameterLists
+                           limit: Legion::Extensions::Apollo.policy(section: :query, configured: settings)[:default_limit],
+                           min_confidence: Legion::Extensions::Apollo.policy(section: :query, configured: settings)[:default_min_confidence],
                            status: Legion::Extensions::Apollo::Runners::Knowledge::UNSET, tags: nil, tag_match: :any,
                            exclude_source_agents: [], domain: nil, agent_id: 'unknown',
                            requesting_principal_id: nil, **options)
@@ -261,7 +264,8 @@ module Legion
             { success: false, error: e.message }
           end
 
-          def handle_traverse(entry_id:, depth: settings[:graph][:default_depth], relation_types: nil,
+          def handle_traverse(entry_id:, depth: Legion::Extensions::Apollo.policy(section: :graph, configured: settings)[:default_depth],
+                              relation_types: nil,
                               agent_id: 'unknown', requesting_principal_id: nil, **options)
             return entry_rejection if entry_restricted?(payload: options)
             return { success: false, error: 'apollo_data_not_available' } if data_model_entry.nil?
@@ -282,10 +286,11 @@ module Legion
             db = data_model_entry.db
             sql = graph_build_traversal_sql(adapter: db.database_type, depth: depth, relation_types: relation_types,
                                             requesting_principal_id: requesting_principal_id)
+            graph = Legion::Extensions::Apollo.policy(section: :graph, configured: settings)
             entries = db.fetch(sql, entry_id: entry_id, depth: depth, relation_types: relation_types,
                                    requesting_principal_id: requesting_principal_id,
-                                   spread_factor: settings[:graph][:spread_factor],
-                                   min_activation: settings[:graph][:min_activation]).all
+                                   spread_factor: graph[:spread_factor],
+                                   min_activation: graph[:min_activation]).all
 
             if entries.any? && agent_id != 'unknown'
               data_model_access_log.create(
@@ -342,8 +347,9 @@ module Legion
             { success: false, error: e.message }
           end
 
-          def retrieve_relevant(query: nil, limit: settings[:query][:retrieval_limit], # rubocop:disable Metrics/ParameterLists
-                                min_confidence: settings[:query][:default_min_confidence],
+          def retrieve_relevant(query: nil, # rubocop:disable Metrics/ParameterLists
+                                limit: Legion::Extensions::Apollo.policy(section: :query, configured: settings)[:retrieval_limit],
+                                min_confidence: Legion::Extensions::Apollo.policy(section: :query, configured: settings)[:default_min_confidence],
                                 status: %i[confirmed candidate], tags: nil, tag_match: :any, exclude_source_agents: [], domain: nil,
                                 skip: false, requesting_principal_id: nil, **options)
             return { status: :skipped } if skip

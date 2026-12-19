@@ -62,6 +62,29 @@ RSpec.describe Legion::Extensions::Apollo::Helpers::ReferenceEvidence do
     expect(lookup(limit: 1)).to eq(rows.first(1))
   end
 
+  it 'applies a lower disclosure budget and configurable smoothing before returning private scores' do
+    baseline = lookup
+    allow(Legion::Extensions::Apollo).to receive(:settings).and_return(reference_evidence: { max_results: 2, rarity_smoothing: 4 })
+    rows = lookup(limit: 30)
+    expect(rows.size).to eq(2)
+    expect(rows.last).to include(excerpt: 'backups', gaia_private: true)
+    expect(rows.last[:score]).to be_between(0.5, baseline[1][:score]).exclusive
+    expect(lookup(limit: 1)).to eq(rows.first(1))
+  end
+
+  it 'stops before the scoped matcher for excess references or invalid settings' do
+    allow(Legion::Extensions::Apollo).to receive(:settings).and_return(reference_evidence: { max_references: 1 })
+    expect { |probe| described_class.reference_evidence(scope: scope, references: [first, second], cues: ['storage'], &probe) }.not_to yield_control
+
+    [{ max_references: 17 }, { max_results: 4 }, { max_results: 0 }, { max_results: 1.5 },
+     { rarity_smoothing: 0 }, { rarity_smoothing: Float::INFINITY }, { rarity_smoothing: '1' }, nil].each do |config|
+      allow(Legion::Extensions::Apollo).to receive(:settings).and_return(reference_evidence: config)
+      expect do
+        described_class.reference_evidence(scope: scope, references: [first], cues: ['storage']) { raise 'unexpected disclosure' }
+      end.to raise_error(ArgumentError)
+    end
+  end
+
   it 'keeps findings ineligible for insight publication and never retrieves from the service' do
     expect(Legion::Extensions::Apollo::Runners::Knowledge).not_to receive(:retrieve_relevant)
     lookup.each do |row|

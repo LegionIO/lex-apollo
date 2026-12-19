@@ -235,6 +235,33 @@ without a matcher, valid budget or matching passage. There is no fallback
 to a shared service. Scores weight cues by rarity among matching documents.
 Keep the returned `gaia_private: true` passages local for owner review.
 
+### Apollo settings
+
+Configure these keys under `extensions.apollo`. The defaults live in
+[`settings.rb`](lib/legion/extensions/apollo/settings.rb). Standalone clients
+and the reference helper use the same defaults before the host builds the
+extension. A partial section changes only the specified keys.
+
+| Key | Default | Effect |
+| --- | --- | --- |
+| `reference_evidence.max_references` | 16 | Decline the whole request before calling the matcher if it exceeds this count. |
+| `reference_evidence.max_results` | 3 | Return the smaller of this count and the caller's positive integer limit. |
+| `reference_evidence.rarity_smoothing` | 1.0 | A larger positive value reduces the extra weight given to rare cues. |
+| `visibility.max_envelope_depth` | 100 | Reject nested payloads that cannot be fully checked within this many object and array layers. |
+| `confidence.write_gate`, `confidence.novelty_gate` | 0.6, 0.3 | Publish an eligible insight only when both scores exceed their gates. Each gate accepts 0 through 1. |
+| `query.default_limit`, `query.retrieval_limit`, `query.default_min_confidence` | 10, 5, 0.3 | Supply omitted search and retrieval options, including HTTP requests. |
+| `graph.default_depth` | 2 | Supply the traversal depth when the caller omits it. |
+| `writeback.min_content_length`, `writeback.max_content_length` | 50, 4000 | Set the research response length required for capture and the characters retained. |
+| `writeback.min_tag_length`, `writeback.max_tags` | 3, 5 | Set the minimum word length and maximum number of derived tags. |
+| `corroboration.candidate_limit`, `corroboration.evidence_limit` | 100, 500 | Bound the candidate batch and each evidence search after visibility filtering. |
+| `maintenance.reembed_limit` | 100 | Select the default re-embedding batch size. The existing request range is 1 through 1000. |
+| `expertise.critical_domain_threshold` | 3 | Raise departure severity to critical above this many sole-expert domains. |
+
+Reference counts, envelope depth, derived tag count and corroboration scan
+limits accept positive integers up to the defaults shown. Invalid settings
+for these budgets raise `ArgumentError` before the operation. Lowering a gate
+never authorizes a private insight or permits a shared lookup of local passages.
+
 ### GAIA Tick Integration
 
 Apollo is wired into the GAIA tick cycle at the `knowledge_retrieval` phase (phase 4), which fires after `memory_retrieval` and before `working_memory_integration`. It activates only when local memory lacks high-confidence matches for the current tick context.

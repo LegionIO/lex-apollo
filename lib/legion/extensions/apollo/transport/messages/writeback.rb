@@ -45,9 +45,11 @@ module Legion
               raise ArgumentError, 'Invalid Apollo writeback message' unless @valid
 
               publication = options || {}
-              timeout_ms = publication.fetch(:publish_confirm_timeout_ms) { @options.fetch(:publish_confirm_timeout_ms, 5000) }
-              unless timeout_ms.is_a?(Numeric) && timeout_ms.real? && timeout_ms.finite? && timeout_ms.positive?
-                raise ArgumentError, 'publish_confirm_timeout_ms must be finite and positive'
+              if publication.key?(:publish_confirm_timeout_ms) || @options.key?(:publish_confirm_timeout_ms)
+                timeout_ms = publication.fetch(:publish_confirm_timeout_ms) { @options[:publish_confirm_timeout_ms] }
+                unless timeout_ms.is_a?(Numeric) && timeout_ms.real? && timeout_ms.finite? && timeout_ms.positive?
+                  raise ArgumentError, 'publish_confirm_timeout_ms must be finite and positive'
+                end
               end
 
               result = super(publication.merge(message_id: SecureRandom.uuid, mandatory: true,

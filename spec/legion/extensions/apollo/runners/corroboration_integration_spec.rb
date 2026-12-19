@@ -73,6 +73,7 @@ RSpec.describe 'Apollo corroboration persistence' do
       end
       input[:memberships].each { |membership| db[:identity_group_memberships].insert(membership) }
       input[:identities].each { |identity| db[:identities].insert(identity) }
+      Legion::Settings[:extensions][:apollo][:corroboration] = input[:limits] if input[:limits]
       runner = Legion::Extensions::Apollo::Runners::Maintenance
       results = Array.new(input[:runs] || 1) { runner.check_corroboration }
       state = { result: results.last, results: results, entries: db[:apollo_entries].order(:id).all,
@@ -81,16 +82,26 @@ RSpec.describe 'Apollo corroboration persistence' do
     RUBY
   end
 
-  def corroboration_state(entries:, memberships: [], identities: [], runs: 1, **)
+  def corroboration_state(entries:, memberships: [], identities: [], runs: 1, limits: nil, **)
     stdout, stderr, status = Open3.capture3(
       RbConfig.ruby, '-Ilib', '-Ispec', '-e', corroboration_script,
       chdir:      File.expand_path('../../../../..', __dir__),
-      stdin_data: JSON.generate(entries: entries, memberships: memberships, identities: identities, runs: runs)
+      stdin_data: Legion::JSON.dump({ entries: entries, memberships: memberships, identities: identities, runs: runs, limits: limits })
     )
     marker = 'APOLLO_RESULT='
     raise "Corroboration process failed: #{stderr}\n#{stdout}" unless status.success? && stdout.include?(marker)
 
     ApolloSpecOutput.parse(stdout)
+  end
+
+  it 'caps both visible candidate and independent evidence scans without promoting private entries' do
+    state = corroboration_state(
+      entries: [candidate.merge(id: 0, tags: '["self-knowledge"]'), candidate, candidate.merge(id: 4),
+                confirmed.merge(source_provider: 'openai'), confirmed.merge(id: 3)],
+      limits:  { candidate_limit: 1, evidence_limit: 1 }
+    )
+    expect(state[:result]).to include(success: true, scanned: 1, promoted: 0)
+    expect(state[:relations]).to be_empty
   end
 
   it 'rejects other domains, inactive states, other content types, and dependent sources' do

@@ -30,7 +30,7 @@ module Legion
 
             confidence = (insight[:confidence] || 0).to_f
             novelty = insight[:novelty] ? insight[:novelty].to_f : (1.0 - confidence)
-            thresholds = Legion::Extensions::Apollo.settings[:confidence]
+            thresholds = Legion::Extensions::Apollo.policy(section: :confidence)
             confidence > thresholds[:write_gate] && novelty > thresholds[:novelty_gate]
           end
 
@@ -45,11 +45,12 @@ module Legion
 
             return nil if sole_expert_domains.empty?
 
+            threshold = Legion::Extensions::Apollo.policy(section: :expertise)[:critical_domain_threshold]
             {
               event:           'knowledge_vulnerability',
               agent_id:        agent_id,
               domains_at_risk: sole_expert_domains,
-              severity:        sole_expert_domains.size > 3 ? :critical : :warning
+              severity:        sole_expert_domains.size > threshold ? :critical : :warning
             }
           end
 

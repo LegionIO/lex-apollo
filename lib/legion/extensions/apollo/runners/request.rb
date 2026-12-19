@@ -39,7 +39,8 @@ module Legion
             false
           end
 
-          def query(text:, limit: settings[:query][:default_limit], min_confidence: settings[:query][:default_min_confidence], tags: nil,
+          def query(text:, limit: Legion::Extensions::Apollo.policy(section: :query, configured: settings)[:default_limit],
+                    min_confidence: Legion::Extensions::Apollo.policy(section: :query, configured: settings)[:default_min_confidence], tags: nil,
                     domain: nil, agent_id: 'unknown', **options)
             return entry_rejection if entry_restricted?(payload: options.merge(tags: tags, text: text))
 
@@ -55,7 +56,9 @@ module Legion
             end
           end
 
-          def retrieve(text:, limit: settings[:query][:retrieval_limit], min_confidence: settings[:query][:default_min_confidence], tags: nil, domain: nil,
+          def retrieve(text:, limit: Legion::Extensions::Apollo.policy(section: :query, configured: settings)[:retrieval_limit],
+                       min_confidence: Legion::Extensions::Apollo.policy(section:    :query,
+                                                                         configured: settings)[:default_min_confidence], tags: nil, domain: nil,
                        **options)
             return entry_rejection if entry_restricted?(payload: options.merge(tags: tags, text: text))
 
@@ -85,7 +88,8 @@ module Legion
             end
           end
 
-          def traverse(entry_id:, depth: settings[:graph][:default_depth], relation_types: nil, agent_id: 'unknown', **options)
+          def traverse(entry_id:, depth: Legion::Extensions::Apollo.policy(section: :graph, configured: settings)[:default_depth],
+                       relation_types: nil, agent_id: 'unknown', **options)
             return entry_rejection if entry_restricted?(payload: options)
 
             if data_model_entry

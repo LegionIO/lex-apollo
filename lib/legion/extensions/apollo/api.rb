@@ -130,8 +130,6 @@ module Legion
 
           query_options = {
             query:                   req[:query],
-            limit:                   req[:limit] || 10,
-            min_confidence:          req[:min_confidence] || 0.3,
             tags:                    req[:tags],
             tag_match:               req[:tag_match] || :any,
             exclude_source_agents:   req[:exclude_source_agents] || [],
@@ -139,6 +137,8 @@ module Legion
             agent_id:                req[:agent_id] || 'api',
             requesting_principal_id: apollo_request_identity[:identity_principal_id] || 0
           }
+          query_options[:limit] = req[:limit] if req[:limit]
+          query_options[:min_confidence] = req[:min_confidence] if req[:min_confidence]
           query_options[:status] = req[:status] if req.key?(:status)
 
           result = runner.handle_query(**query_options)
@@ -185,7 +185,7 @@ module Legion
 
           result = runner.handle_traverse(
             entry_id:                req[:entry_id],
-            depth:                   req[:depth] || 2,
+            depth:                   req[:depth] || Legion::Extensions::Apollo.policy(section: :graph)[:default_depth],
             relation_types:          req[:relation_types],
             agent_id:                req[:agent_id] || 'api',
             requesting_principal_id: apollo_request_identity[:identity_principal_id] || 0
@@ -201,14 +201,14 @@ module Legion
 
           retrieve_options = {
             query:                   req[:query],
-            limit:                   req[:limit] || 5,
-            min_confidence:          req[:min_confidence] || 0.3,
             tags:                    req[:tags],
             tag_match:               req[:tag_match] || :any,
             exclude_source_agents:   req[:exclude_source_agents] || [],
             domain:                  req[:domain],
             requesting_principal_id: apollo_request_identity[:identity_principal_id] || 0
           }
+          retrieve_options[:limit] = req[:limit] if req[:limit]
+          retrieve_options[:min_confidence] = req[:min_confidence] if req[:min_confidence]
           retrieve_options[:status] = req[:status] if req.key?(:status)
 
           result = runner.retrieve_relevant(**retrieve_options)

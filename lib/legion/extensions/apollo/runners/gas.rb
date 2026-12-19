@@ -33,7 +33,8 @@ module Legion
               log.debug('GAS process skipped reason=no_content')
               return { success: true, phases_completed: 0, reason: 'no content' }
             end
-            return { success: true, phases_completed: 0, reason: 'disabled' } unless settings[:gas][:enabled] == true
+            policy = Legion::Extensions::Apollo.policy(section: :gas, configured: settings)
+            return { success: true, phases_completed: 0, reason: 'disabled' } unless policy[:enabled] == true
             return { success: true, phases_completed: 0, reason: 'unsafe_audit_event' } unless gas_persistable_event?(event: audit_event)
             return { success: true, phases_completed: 0, reason: 'llm_unavailable' } unless Legion::LLM.started?
 

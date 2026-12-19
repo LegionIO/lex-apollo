@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'sequel'
+require 'legion/extensions/apollo/settings'
 
 module Legion
   module Extensions
@@ -11,7 +12,6 @@ module Legion
         module EntryVisibility
           PRIVATE_CONTEXT_KEYS = %w[gaia:system_prompt gaia:partner_model gaia:advisory].freeze
           PRIVATE_PREFIXES = %w[partner: owner: gaia:].freeze
-          MAX_ENVELOPE_DEPTH = 100
           PRIVATE_TAGS = %w[selfknowledge gaialifecycle gaiacalibration gaiastate gaiaprivate
                             responseattribution bondevidence partner partnerinteraction
                             partnermodel partnerprofile partnerpreference].freeze
@@ -26,7 +26,12 @@ module Legion
 
           # A request can contain multiple content blocks, matches or metadata
           # layers. Reject it if we cannot finish checking every layer.
-          def entry_restricted?(payload:, remaining: Legion::Extensions::Apollo::Helpers::EntryVisibility::MAX_ENVELOPE_DEPTH, **)
+          def entry_restricted?(payload:, **)
+            policy = Legion::Extensions::Apollo.policy(section: :visibility)
+            entry_layer_restricted?(payload: payload, remaining: policy[:max_envelope_depth])
+          end
+
+          def entry_layer_restricted?(payload:, remaining:, **)
             children = case payload
                        when Hash
                          return true if entry_marked_private?(payload: payload)
@@ -37,7 +42,7 @@ module Legion
                        end
             return true unless remaining.positive?
 
-            children.any? { |child| entry_restricted?(payload: child, remaining: remaining - 1) }
+            children.any? { |child| entry_layer_restricted?(payload: child, remaining: remaining - 1) }
           end
 
           def entry_marked_private?(payload:, **)

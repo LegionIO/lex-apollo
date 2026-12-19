@@ -97,6 +97,7 @@ RSpec.describe 'Apollo reembedding and space isolation' do
         ApolloSpecEmbedding.result(task: task, **selected_profile)
       end
       before = db[:apollo_entries].order(:id).all
+      Legion::Settings[:extensions][:apollo][:maintenance][:reembed_limit] = input[:reembed_limit] if input[:reembed_limit]
       maintenance = Legion::Extensions::Apollo::Runners::Maintenance
       results = input.fetch(:batches, []).map { |options| maintenance.reembed_entries(**options) }
       persisted = db[:apollo_entries].order(:id).all
@@ -120,6 +121,14 @@ RSpec.describe 'Apollo reembedding and space isolation' do
     raise "Reembedding process failed: #{stderr}\n#{stdout}" unless status.success? && stdout.include?(marker)
 
     ApolloSpecOutput.parse(stdout)
+  end
+
+  it 'uses the configured batch size while enforcing the independent protocol ceiling' do
+    state = reembedding_state(entries: [{ id: 1, content: 'first' }, { id: 2, content: 'second' }],
+                              reembed_limit: 1, batches: [{}, { limit: 1001 }])
+    expect(state[:results].first).to include(success: true, scanned: 1, updated: 1, next_after_id: 1)
+    expect(state[:results].last).to include(success: false, error: 'invalid_limit')
+    expect(state[:entries].last).to eq(state[:before].last)
   end
 
   it 'regenerates legacy documents in resumable bounded batches without changing archived or known-space entries' do

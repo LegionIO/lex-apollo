@@ -88,6 +88,16 @@ RSpec.describe Legion::Extensions::Apollo::Helpers::Writeback do
   end
 
   describe 'writeback payload preparation' do
+    it 'applies partial writeback budgets to content and normalized tags' do
+      settings[:writeback] = { max_content_length: 60, min_tag_length: 5, max_tags: 1 }
+      payload = described_class.send(:writeback_build_payload, request: base_request, response: base_response)
+      expect(payload[:tags]).to eq(['rabbitmq'])
+      expect(payload[:content].length).to eq(60)
+      settings[:writeback][:max_tags] = 6
+      expect { described_class.send(:writeback_build_payload, request: base_request, response: base_response) }
+        .to raise_error(ArgumentError, /max_tags/)
+    end
+
     it 'builds payload with identity context' do
       payload = described_class.send(:writeback_build_payload,
                                      request:        base_request,

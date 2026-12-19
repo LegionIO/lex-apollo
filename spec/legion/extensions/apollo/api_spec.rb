@@ -205,6 +205,7 @@ RSpec.describe Legion::Extensions::Apollo::Api do
           { id: 8, content: 'other domain', knowledge_domain: 'other' }
         ].each { |row| db[:apollo_entries].insert(base.merge(row)) }
         input = ::JSON.parse($stdin.read, symbolize_names: true)
+        Legion::Settings[:extensions][:apollo][:query] = input[:query_settings] if input[:query_settings]
         request_type = Struct.new(:canonical_name, :kind, :principal_id, :source, keyword_init: true)
         http = Rack::MockRequest.new(Legion::Extensions::Apollo::Api)
         before = db[:apollo_entries].order(:id).all
@@ -234,15 +235,26 @@ RSpec.describe Legion::Extensions::Apollo::Api do
                             status: 'confirmed', domain: 'engineering')
     end
 
-    def http_state(requests:, **)
+    def http_state(requests:, query_settings: nil, **)
       stdout, stderr, status = Open3.capture3(
         RbConfig.ruby, '-Ilib', '-Ispec', '-e', http_script,
-        chdir: File.expand_path('../../../..', __dir__), stdin_data: JSON.generate(requests: requests)
+        chdir: File.expand_path('../../../..', __dir__), stdin_data: Legion::JSON.dump({ requests: requests, query_settings: query_settings })
       )
       marker = 'APOLLO_RESULT='
       raise "HTTP identity process failed: #{stderr}\n#{stdout}" unless status.success? && stdout.include?(marker)
 
       ApolloSpecOutput.parse(stdout)
+    end
+
+    it 'honors configured search defaults and explicit zero confidence without accepting forged ownership' do
+      requests = [{}, { min_confidence: 0.0 }, { limit: 2, min_confidence: 0.0 }].map do |options|
+        { path: '/api/apollo/query', body: forged_identity.merge(query: '', **options) }
+      end
+      state = http_state(requests: requests, query_settings: { default_limit: 1, default_min_confidence: 0.95 })
+      expect(state[:responses]).to all(include(status: 200))
+      results = state[:responses].map { |response| response[:body][:entries] }
+      expect(results.map(&:length)).to eq([0, 1, 2])
+      expect(results.flatten.map { |row| row[:content] } & ['alice evidence', 'mallory evidence', 'server evidence']).to be_empty
     end
 
     it 'rejects GAIA state for authenticated owners on the general knowledge endpoints' do
