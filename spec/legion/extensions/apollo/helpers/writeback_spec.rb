@@ -16,6 +16,7 @@ RSpec.describe Legion::Extensions::Apollo::Helpers::Writeback do
 
   let(:base_request) do
     double('Request',
+           metadata: {},
            messages: [{ role: 'user', content: 'How does RabbitMQ clustering work?' }],
            caller:   { requested_by: { identity: 'user@example.com', type: :human } })
   end
@@ -133,6 +134,19 @@ RSpec.describe Legion::Extensions::Apollo::Helpers::Writeback do
       allow(Legion::LLM).to receive(:started?).and_return(true)
       allow(Legion::LLM).to receive(:can_embed?).and_return(true)
       allow(Legion::Data).to receive(:can_write?).with(:apollo_entries).and_return(true)
+    end
+
+    it 'skips personalized research before payload construction or embedding' do
+      expect(described_class).not_to receive(:writeback_build_payload)
+      expect(Legion::LLM::Call::Embeddings).not_to receive(:generate)
+      allow(base_request).to receive(:metadata).and_return(gaia_private: true)
+      expect(described_class.evaluate_and_route(request: base_request, response: response))
+        .to include(skipped: true, reason: :private_gaia_state)
+      allow(base_request).to receive(:metadata).and_return({})
+      %w[gaia:advisory gaia:partner_model gaia:system_prompt].each do |key|
+        expect(described_class.evaluate_and_route(request: base_request, response: response, enrichments: { key => {} }))
+          .to include(skipped: true, reason: :private_gaia_state)
+      end
     end
 
     it 'passes real generated vectors and original context to ingestion' do

@@ -245,6 +245,16 @@ RSpec.describe Legion::Extensions::Apollo::Api do
       ApolloSpecOutput.parse(stdout)
     end
 
+    it 'rejects GAIA state for authenticated owners on the general knowledge endpoints' do
+      requests = %w[ingest query retrieve].map do |action|
+        { path: "/api/apollo/#{action}", identity: 'mapped',
+          body: { content: 'synthetic', content_type: 'observation', query: 'synthetic', tags: %w[bond attachment] } }
+      end
+      state = http_state(requests: requests)
+      expect(state[:responses]).to all(include(status: 403, body: include(error: 'private_gaia_state')))
+      expect(state[:entries]).to eq(state[:before])
+    end
+
     it 'keeps anonymous, synthesized-system, and unmapped callers global-only despite forged ownership' do
       requests = [nil, 'system', 'unmapped'].map do |identity|
         { path: '/api/apollo/query', body: browse_body.merge(access_scope: 'private'), identity: identity }

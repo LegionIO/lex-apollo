@@ -19,6 +19,53 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Request do
     stub_const('Legion::LLM::Call::Embeddings', embeddings_mod)
   end
 
+  it 'rejects protected records before transport discovery and message encoding' do
+    expect(described_class).not_to receive(:transport_session_open?)
+    expect(described_class.ingest(content: 'fixture', content_type: 'observation', tags: ['partner:example']))
+      .to include(success: false, error: 'private_gaia_state')
+    expect(described_class.query(text: 'fixture', gaia_private: true)).to include(success: false, error: 'private_gaia_state')
+    evidence = { matches: [{ gaia_private: true, excerpt: 'synthetic excerpt' }] }
+    expect(described_class.retrieve(text: evidence)).to include(success: false, error: 'private_gaia_state')
+    evidence[:context] = evidence
+    expect(described_class.ingest(content: evidence, content_type: 'observation')).to include(success: false, error: 'private_gaia_state')
+    expect(described_class.traverse(entry_id: 2, context: { gaia_private: true }))
+      .to include(success: false, error: 'private_gaia_state')
+    [Legion::Extensions::Apollo::Transport::Messages::Ingest,
+     Legion::Extensions::Apollo::Transport::Messages::Writeback,
+     Legion::Extensions::Apollo::Transport::Messages::Query].each do |klass|
+      expect do
+        klass.new(content: 'fixture', content_type: 'observation', tags: ['partner:example'], encrypt: false).encode_message
+      end.to raise_error(ArgumentError, 'private_gaia_state')
+    end
+  end
+
+  describe 'hosted requests' do
+    around do |example|
+      original = Legion::Settings[:extensions][:apollo]
+      Legion::Settings[:extensions][:apollo] = Legion::Extensions::Apollo.default_settings
+      Legion::Settings[:extensions][:apollo][:query][:retrieval_limit] = 3
+      Legion::Settings[:extensions][:apollo][:query][:default_min_confidence] = 0.67
+      example.run
+    ensure
+      Legion::Settings[:extensions][:apollo] = original
+    end
+
+    it 'uses Apollo settings and checks private state before any service lookup on both receivers' do
+      hide_const('Legion::Data::Model::Apollo')
+      expect(Legion::Extensions::Apollo::Transport::Messages::Query).not_to receive(:new)
+      expect(Legion::LLM::Call::Embeddings).not_to receive(:generate)
+      [described_class, Object.new.extend(described_class)].each do |receiver|
+        expect(receiver.settings[:query]).to include(retrieval_limit: 3, default_min_confidence: 0.67)
+        expect(receiver.lex_filename).to eq('apollo')
+        allow(receiver).to receive(:transport_session_open?).and_return(false)
+        expect(receiver.retrieve(text: 'fixture', gaia_private: true)).to eq(success: false, error: 'private_gaia_state')
+        expect(receiver).not_to have_received(:transport_session_open?)
+        expect(receiver.retrieve(text: 'fixture')).to eq(success: false, error: :no_path_available)
+        expect(receiver).to have_received(:transport_session_open?).once
+      end
+    end
+  end
+
   describe '.query' do
     context 'when local service is available' do
       let(:db) { Sequel.sqlite }
@@ -26,7 +73,8 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Request do
       before do
         db.create_table(:apollo_entries) do
           primary_key :id
-          %i[content content_type source_agent tags knowledge_domain status access_scope embedding embedding_space_id embedding_provenance].each do |column|
+          %i[content content_type source_agent source_channel tags knowledge_domain status access_scope embedding embedding_space_id
+             embedding_provenance].each do |column|
             String column
           end
           Integer :identity_principal_id

@@ -8,20 +8,33 @@ RSpec.describe Legion::Extensions::Apollo::GaiaIntegration do
     hide_const('Legion::Data::Model::Apollo::Expertise') if defined?(Legion::Data::Model::Apollo::Expertise)
   end
   describe '.publishable?' do
+    it 'never publishes protected state even when confidence and novelty are high' do
+      insight = { confidence: 0.95, novelty: 0.8, content: 'fixture' }
+      [{ access_scope: 'private' }, { 'access_scope' => 'private' }, { tags: %w[bond attachment] }, { gaia_private: true }].each do |attributes|
+        expect(described_class.publishable?(insight: insight.merge(attributes))).to be false
+      end
+    end
+
+    it 'uses configured thresholds without overriding a zero gate' do
+      allow(described_class).to receive(:settings).and_return(confidence: { write_gate: 0.0, novelty_gate: 0.8 })
+      expect(described_class.publishable?(insight: { confidence: 0.1, novelty: 0.9 })).to be(true)
+      expect(described_class.publishable?(insight: { confidence: 0.9, novelty: 0.5 })).to be(false)
+    end
+
     it 'returns true when above thresholds' do
-      expect(described_class.publishable?({ confidence: 0.8, novelty: 0.5 })).to be true
+      expect(described_class.publishable?(insight: { confidence: 0.8, novelty: 0.5 })).to be true
     end
 
     it 'returns false when below confidence' do
-      expect(described_class.publishable?({ confidence: 0.3, novelty: 0.5 })).to be false
+      expect(described_class.publishable?(insight: { confidence: 0.3, novelty: 0.5 })).to be false
     end
 
     it 'returns false when below novelty' do
-      expect(described_class.publishable?({ confidence: 0.8, novelty: 0.1 })).to be false
+      expect(described_class.publishable?(insight: { confidence: 0.8, novelty: 0.1 })).to be false
     end
 
     it 'returns false with empty hash' do
-      expect(described_class.publishable?({})).to be false
+      expect(described_class.publishable?(insight: {})).to be false
     end
   end
 
@@ -33,7 +46,7 @@ RSpec.describe Legion::Extensions::Apollo::GaiaIntegration do
 
   describe '.publish_insight' do
     it 'returns nil when not publishable' do
-      expect(described_class.publish_insight({ confidence: 0.1, novelty: 0.1 }, agent_id: 'test')).to be_nil
+      expect(described_class.publish_insight(insight: { confidence: 0.1, novelty: 0.1 }, agent_id: 'test')).to be_nil
     end
 
     it 'calls client when publishable and client available' do
@@ -42,7 +55,7 @@ RSpec.describe Legion::Extensions::Apollo::GaiaIntegration do
       allow(client_double).to receive(:store_knowledge).and_return({ success: true })
 
       result = described_class.publish_insight(
-        { confidence: 0.9, novelty: 0.5, content: 'test insight', domain: 'fact' },
+        insight:  { confidence: 0.9, novelty: 0.5, content: 'test insight', domain: 'fact' },
         agent_id: 'test-agent'
       )
       expect(result).to eq({ success: true })
@@ -54,7 +67,7 @@ RSpec.describe Legion::Extensions::Apollo::GaiaIntegration do
       allow(client_double).to receive(:store_knowledge).and_return({ success: true })
 
       described_class.publish_insight(
-        { confidence: 0.9, novelty: 0.5, content: 'insight', domain: 'clinical' },
+        insight:  { confidence: 0.9, novelty: 0.5, content: 'insight', domain: 'clinical' },
         agent_id: 'test-agent'
       )
       expect(client_double).to have_received(:store_knowledge).with(

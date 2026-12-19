@@ -3,7 +3,9 @@
 require 'legion/transport'
 require 'legion/extensions/apollo/transport/messages/query'
 require 'legion/extensions/apollo/transport/messages/ingest'
+require 'legion/extensions/apollo/helpers/runner_context'
 require 'legion/extensions/apollo/helpers/data_models'
+require 'legion/extensions/apollo/helpers/gaia_state'
 require 'legion/extensions/apollo/runners/knowledge'
 module Legion
   module Extensions
@@ -13,7 +15,9 @@ module Legion
           include Legion::Settings::Helper
           include Legion::Logging::Helper
           include Legion::Transport::Helper
-          extend Legion::Extensions::Apollo::Helpers::DataModels
+          include Legion::Extensions::Apollo::Helpers::DataModels
+          include Legion::Extensions::Apollo::Helpers::GaiaState
+          include Legion::Extensions::Apollo::Helpers::RunnerContext
           extend self
 
           def self.data_required?
@@ -21,19 +25,23 @@ module Legion
           end
 
           def query(text:, limit: settings[:query][:default_limit], min_confidence: settings[:query][:default_min_confidence], tags: nil,
-                    domain: nil, agent_id: 'unknown', **)
+                    domain: nil, agent_id: 'unknown', **options)
+            return gaia_rejection if gaia_state?(payload: options.merge(tags: tags, text: text))
+
             if data_model_entry
               Legion::Extensions::Apollo::Runners::Knowledge.handle_query(query: text, limit: limit, min_confidence: min_confidence,
-                                                                          tags: tags, domain: domain, agent_id: agent_id, **)
+                                                                          tags: tags, domain: domain, agent_id: agent_id, **options)
             elsif transport_session_open?
               request_publish_query(action: :query, query: text, limit: limit, min_confidence: min_confidence,
-                                    tags: tags, domain: domain, agent_id: agent_id, **)
+                                    tags: tags, domain: domain, agent_id: agent_id, **options)
             else
               { success: false, error: :no_path_available }
             end
           end
 
           def retrieve(text:, limit: 5, min_confidence: settings[:query][:default_min_confidence], tags: nil, domain: nil, **)
+            return gaia_rejection if gaia_state?(payload: { tags: tags, text: text, ** })
+
             if data_model_entry
               Legion::Extensions::Apollo::Runners::Knowledge.retrieve_relevant(query: text, limit: limit, min_confidence: min_confidence,
                                                                                tags: tags, domain: domain, **)
@@ -46,6 +54,8 @@ module Legion
           end
 
           def ingest(content:, content_type:, tags: [], source_agent: 'unknown', **options)
+            return gaia_rejection if gaia_state?(payload: options.merge(tags: tags, content: content))
+
             if data_model_entry
               Legion::Extensions::Apollo::Runners::Knowledge.handle_ingest(content: content, content_type: content_type,
                                                                            tags: tags, source_agent: source_agent, **options)
@@ -57,13 +67,15 @@ module Legion
             end
           end
 
-          def traverse(entry_id:, depth: settings[:graph][:default_depth], relation_types: nil, agent_id: 'unknown', **)
+          def traverse(entry_id:, depth: settings[:graph][:default_depth], relation_types: nil, agent_id: 'unknown', **options)
+            return gaia_rejection if gaia_state?(payload: options)
+
             if data_model_entry
               Legion::Extensions::Apollo::Runners::Knowledge.handle_traverse(entry_id: entry_id, depth: depth,
-                                                                             relation_types: relation_types, agent_id: agent_id, **)
+                                                                             relation_types: relation_types, agent_id: agent_id, **options)
             elsif transport_session_open?
               request_publish_query(action: :traverse, entry_id: entry_id, depth: depth,
-                                    relation_types: relation_types, agent_id: agent_id, **)
+                                    relation_types: relation_types, agent_id: agent_id, **options)
             else
               { success: false, error: :no_path_available }
             end

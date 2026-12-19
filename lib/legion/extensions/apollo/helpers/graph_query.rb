@@ -1,13 +1,17 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/apollo/helpers/gaia_state'
+
 module Legion
   module Extensions
     module Apollo
       module Helpers
         module GraphQuery
+          include Legion::Extensions::Apollo::Helpers::GaiaState
+
           private
 
-          def graph_build_traversal_sql(relation_types: nil, requesting_principal_id: nil, **)
+          def graph_build_traversal_sql(adapter:, relation_types: nil, requesting_principal_id: nil, **)
             type_filter = relation_types&.any? ? 'AND r.relation_type IN :relation_types' : ''
             visibility = if requesting_principal_id
                            "AND #{graph_access_scope_sql(qualified: true, global_only: requesting_principal_id.zero?)}"
@@ -15,6 +19,7 @@ module Legion
                            ''
                          end
 
+            visibility += " AND #{gaia_visible_sql(adapter: adapter, qualified: true)}"
             <<~SQL
               WITH RECURSIVE graph AS (
                 SELECT e.id, e.content, e.content_type, e.confidence, e.tags, e.source_agent,
@@ -49,6 +54,7 @@ module Legion
             raise ArgumentError, "unsupported Apollo adapter: #{adapter}" unless %i[postgres sqlite].include?(adapter)
 
             conditions = adapter == :postgres ? graph_semantic_postgres_conditions(**filters) : graph_semantic_sqlite_conditions(**filters)
+            conditions << gaia_visible_sql(adapter: adapter, qualified: true)
             conditions.push('e.confidence >= :min_confidence', 'e.embedding IS NOT NULL')
             conditions << 'e.embedding_space_id = :embedding_space_id' if filters[:embedding_space_id]
             conditions << 'e.embedding_dimensions = :embedding_dimensions' if filters[:embedding_dimensions]

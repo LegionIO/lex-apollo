@@ -115,6 +115,10 @@ Broker producers are trusted to supply database principal IDs. Missing or null r
 
 Traversal checks the seed and every hop: inaccessible and archived nodes cannot bridge into visible results. Mesh export includes only global confirmed entries. Migration 139 scopes active content-hash uniqueness to access scope and private/team owner; identical content may belong to different owners without rewriting its hash. Global entries share one global hash boundary. Archived copies are excluded from uniqueness.
 
+GAIA relationship state belongs on the owning agent. Apollo rejects reserved tracker tags and `gaia_private: true` before sending records to a model, broker, or shared database. The client and service inspect nested hashes and arrays, including reference matches and message content blocks. Cyclic requests and structures nested more than 100 levels deep are rejected. Mark personalized exchanges in request metadata to exclude them from research writeback and audit processing. The public knowledge endpoints reject private GAIA payloads with HTTP 403.
+
+Previously promoted entries carrying reserved GAIA tags are excluded from browse, semantic search, graph traversal, re-embedding, corroboration, and mesh export. These filters do not remove old database copies or recognize unmarked free text. Keep the client and service updated together so private records stay on the agent before transport.
+
 ### Embedding Compatibility and Migration
 
 Deploy `legion-data >= 1.10.29` and `legion-llm >= 0.16.10`, then apply data migration 139 before starting this service version. Existing active/archive content, hashes, IDs, owners, and vectors are preserved. SQLite gains JSON-text vectors/provenance; PostgreSQL vectors become unconstrained in dimension. Legacy model provenance is deliberately left unknown, not inferred from the old column size. The migration is irreversible because restoring global uniqueness or one fixed dimension could destroy valid data.
@@ -192,6 +196,21 @@ The `process` result's top-level counts describe generated phase outputs. Its `d
 Relations must meet the configured confidence gate, use a supported type, and connect an unambiguous successful fact deposit to an existing target in the same access scope. Self-links and duplicate edges within the batch are skipped. Independent relation failures do not discard successful entry deposits or prevent later edges from being processed. Existing GAS types `supports_by` and `extends` are also accepted by graph traversal.
 
 Relation deduplication is batch-local; repeated audit events are not an exactly-once delivery contract.
+
+### Private reference evidence
+
+`Legion::Extensions::Apollo::GaiaIntegration.reference_evidence` takes
+`scope:`, `references:`, `cues:` and optional `limit:`. It ranks matching
+paragraphs from up to 16 references approved with
+`Legion::Apollo::Local.approve_reference`. Each literal cue is weighted by
+its rarity among matching documents. The score describes relative coverage,
+without establishing correctness, consent or success of a goal.
+
+The optional `lex-knowledge` helper must be loaded. Missing support, invalid
+grants or no match return an empty array. There is no fallback to a shared
+store. At most three excerpts of up to 480 bytes each return to the trusted
+local caller. These excerpts are marked `gaia_private: true` and intended
+for owner review only. Never place them into prompts or broker payloads.
 
 ### GAIA Tick Integration
 

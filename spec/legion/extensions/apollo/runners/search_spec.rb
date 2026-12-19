@@ -22,6 +22,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Search do
       Float :confidence
       String :tags
       String :source_agent
+      String :source_channel
       Integer :access_count, default: 0
       DateTime :created_at
       String :knowledge_domain
@@ -69,6 +70,24 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Search do
     expect(results.map { |row| row[:id] }).to eq([winner, tied])
     expect(results.map { |row| row[:distance] }).to eq([0.0, 0.0])
     expect(results.first[:tags]).to eq(['best'])
+  end
+
+  it 'excludes private GAIA and previously promoted relationship rows before semantic ranking' do
+    [%w[gaia response-attribution], %w[gaia_lifecycle], %w[partner preference], %w[self-knowledge behavior],
+     %w[bond calibration], %w[theory_of_mind agent_model], %w[trust trust_entry], %w[social_graph reputation],
+     %w[partner:one], %w[gaia-calibration], %w[partnerinteraction]].each do |tags|
+      insert_entry(tags: tags)
+    end
+    insert_entry(tags: ['owner:example'], access_scope: 'private', identity_principal_id: 11)
+    insert_entry(tags: [' Partner:example '])
+    insert_entry(tags: ["a#{'a' * 62}"])
+    insert_entry(tags: ["i:#{'1' * 62}"])
+    insert_entry(source_channel: 'gaia', access_scope: 'private', identity_principal_id: 11)
+    public_entry = insert_entry(vector: [0.8, 0.6], tags: %w[bond finance])
+
+    [nil, 0, 11].each do |principal|
+      expect(search(requesting_principal_id: principal, limit: 1).map { |row| row[:id] }).to eq([public_entry])
+    end
   end
 
   it 'applies status, confidence, domain, source and visibility filters before top-k' do

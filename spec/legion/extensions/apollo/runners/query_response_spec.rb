@@ -21,7 +21,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::QueryResponse do
     hide_const('Legion::Identity::Process') if defined?(Legion::Identity::Process)
     stub_const('Legion::Data::Model::Apollo::Entry', entry_model)
     allow(entry_model).to receive(:exclude).and_return(dataset)
-    allow(dataset).to receive_messages(where: dataset, order: dataset, limit: dataset, all: [entry])
+    allow(dataset).to receive_messages(db: database, where: dataset, order: dataset, limit: dataset, all: [entry])
     allow(database).to receive(:fetch).and_return(dataset)
     allow(Legion::Transport::Connection).to receive(:channel).and_return(channel)
     allow(exchange).to receive(:on_return) { |&handler| @return_handler = handler }
@@ -95,6 +95,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::QueryResponse do
         Float :confidence
         String :tags
         String :source_agent
+        String :source_channel
         String :status
         String :access_scope
       end
