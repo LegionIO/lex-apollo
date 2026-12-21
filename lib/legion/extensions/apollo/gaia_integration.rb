@@ -8,6 +8,7 @@ module Legion
   module Extensions
     module Apollo
       module GaiaIntegration
+        extend Legion::Data::Helper
         extend Legion::Extensions::Apollo::Helpers::EntryVisibility
 
         class << self
@@ -38,7 +39,7 @@ module Legion
           end
 
           def handle_mesh_departure(agent_id:, **)
-            return nil unless defined?(Legion::Data::Model::Apollo::Expertise)
+            return unless data_connected? == true && defined?(Legion::Data::Model::Apollo::Expertise)
 
             sole_expert_domains = Legion::Data::Model::Apollo::Expertise
                                   .where(agent_id: agent_id)
@@ -62,8 +63,6 @@ module Legion
           private
 
           def sole_expert?(domain, agent_id)
-            return false unless defined?(Legion::Data::Model::Apollo::Expertise)
-
             count = Legion::Data::Model::Apollo::Expertise
                     .where(domain: domain)
                     .exclude(agent_id: agent_id)

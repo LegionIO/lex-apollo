@@ -108,9 +108,10 @@ require 'legion/extensions/apollo'
 
 RSpec.configure do |config|
   config.before(:suite) { require 'fixtures/apollo_database' }
-  config.after(:suite) { Legion::Data::Connection.sequel.disconnect }
+  config.after(:suite) { Legion::Data::Connection.shutdown }
 
   config.before do |example|
+    Legion::Settings[:data][:connected] = example.metadata[:apollo_database] == true
     next if example.metadata[:apollo_database]
 
     hide_const('Legion::Data::Model::Apollo')

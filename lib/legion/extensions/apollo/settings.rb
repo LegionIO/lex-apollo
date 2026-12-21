@@ -41,7 +41,12 @@ module Legion
             default_depth:  2,
             min_activation: 0.1
           },
+          ingest:              { max_tags: 5 },
           query:               {
+            semantic_statuses:           [:confirmed],
+            retrieval_statuses:          %i[confirmed candidate],
+            min_semantic_chars:          3,
+            tag_match:                   :any,
             default_limit:               10,
             default_min_confidence:      0.3,
             retrieval_limit:             5,
@@ -58,16 +63,19 @@ module Legion
             enabled:                  false,
             relate_confidence_gate:   0.7,
             synthesis_confidence_cap: 0.7,
+            min_synthesis_facts:      2,
             similar_entries_limit:    3,
             fallback_confidence:      0.5
           },
           maintenance:   {
             force_decay_factor: 0.5,
+            decay_page_size:    500,
             reembed_limit:      100
           },
           contradiction: {
             enabled:              false,
             similar_limit:        10,
+            min_confidence:       0.0,
             similarity_threshold: 0.7,
             relation_weight:      0.8,
             max_content_chars:    4000
@@ -104,7 +112,9 @@ module Legion
             min_confidence:        0.7,
             dedup_threshold:       0.92,
             lookback_seconds:      300,
-            log_limit:             50
+            log_limit:             50,
+            history_batches:       4,
+            min_history_entries:   100
           },
           domain_isolation: {
             claims_optimization: ['claims_optimization'],

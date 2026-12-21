@@ -29,7 +29,7 @@ RSpec.describe Legion::Extensions::Apollo::Helpers::Storage, :apollo_database do
 
   it 'raises when tag filtering encounters malformed persisted JSON' do
     Legion::Data::Model::Apollo::Entry.insert(tags: 'malformed')
-    entries = Legion::Data::Model::Apollo::Entry.where(host.send(:storage_tag_filter, tags: ['ruby']))
+    entries = Legion::Data::Model::Apollo::Entry.where(host.send(:storage_tag_filter, tags: ['ruby'], tag_match: :any))
     expect { entries.all }.to raise_error(Sequel::DatabaseError)
   end
 

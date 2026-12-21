@@ -67,6 +67,7 @@ RSpec.describe Legion::Extensions::Apollo::Helpers::ReferenceEvidence do
     Legion::Settings.with_overlay(extensions: { apollo: { reference_evidence: { max_results: 2, rarity_smoothing: 4 } } }) do
       rows = lookup(limit: 30)
       expect(rows.size).to eq(2)
+      expect(lookup).to eq(rows)
       expect(rows.last).to include(excerpt: 'backups', gaia_private: true)
       expect(rows.last[:score]).to be_between(0.5, baseline[1][:score]).exclusive
       expect(lookup(limit: 1)).to eq(rows.first(1))

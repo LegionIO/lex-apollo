@@ -158,15 +158,20 @@ module Legion
           def entry_access_scope(requesting_principal_id:, **)
             return { access_scope: 'global' } if requesting_principal_id.zero?
 
-            identities = Legion::Data::Model::Identity::Identity.where(principal_id: requesting_principal_id, active: true).select(:id)
-            current = Legion::Data::Model::Identity::GroupMembership.where(status: 'active')
-                                                                    .where(Sequel.|({ expires_at: nil }, Sequel[:expires_at] > Sequel::CURRENT_TIMESTAMP))
-            groups = current.where(principal_id: requesting_principal_id).select(:group_id)
-            teammates = current.where(group_id: groups).select(:principal_id)
-            Sequel.|({ access_scope: 'global' },
-                     { access_scope: 'private', identity_principal_id: requesting_principal_id },
-                     { access_scope: 'private', identity_principal_id: nil, identity_id: identities },
-                     { access_scope: 'team', identity_principal_id: teammates })
+            # Aliases and team membership require their own optional identity
+            # models. A missing provider must never broaden access.
+            scopes = [{ access_scope: 'global' }, { access_scope: 'private', identity_principal_id: requesting_principal_id }]
+            if defined?(Legion::Data::Model::Identity::Identity)
+              identities = Legion::Data::Model::Identity::Identity.where(principal_id: requesting_principal_id, active: true).select(:id)
+              scopes << { access_scope: 'private', identity_principal_id: nil, identity_id: identities }
+            end
+            if defined?(Legion::Data::Model::Identity::GroupMembership)
+              current = Legion::Data::Model::Identity::GroupMembership.where(status: 'active')
+                                                                      .where(Sequel.|({ expires_at: nil }, Sequel[:expires_at] > Sequel::CURRENT_TIMESTAMP))
+              groups = current.where(principal_id: requesting_principal_id).select(:group_id)
+              scopes << { access_scope: 'team', identity_principal_id: current.where(group_id: groups).select(:principal_id) }
+            end
+            Sequel.|(*scopes)
           end
         end
       end

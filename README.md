@@ -29,7 +29,7 @@ require 'legion/extensions/apollo/client'
 
 client = Legion::Extensions::Apollo::Client.new
 
-# Store locally, or build a payload when no Entry model is loaded
+# Store locally when connected, or build a payload for the caller
 client.store_knowledge(
   content:      'BGP route reflectors reduce full-mesh IBGP complexity',
   content_type: :fact,
@@ -80,7 +80,9 @@ client.archive_stale(days: 90)
 client.resolve_dispute(entry_id: 'entry-uuid', resolution: :accept)
 ```
 
-With a loaded Entry model, these methods execute against the service database and return persisted outcomes. Without local data, Ruby callers retain the existing action envelopes; these envelopes do not claim a successful mutation.
+These operations execute against the service database when the global data connection is active and the required models have loaded. Without local data, Ruby clients return an action envelope for the caller to dispatch.
+
+Apollo checks both conditions because the data loader can record an optional model file even when its table was absent. Model classes also survive connection shutdown. After shutdown the health endpoint reports a degraded service, and request runners can still dispatch through an available broker. Missing identity models cannot confer access through aliases or team membership.
 
 - `deprecate_entry` archives the entry and preserves its other source metadata, storing the supplied reason as `source_context.deprecation_reason`. An identical repeat is a no-op.
 - `force_decay` accepts a finite factor from 0 through 1 and changes confidence only; it does not implicitly archive entries.
@@ -117,7 +119,7 @@ The canonical exchange is `legion.apollo`, routing key `legion.apollo.query`. Re
 
 RabbitMQ callers supply `reply_to` and `correlation_id` as AMQP properties (body fields are accepted when properties are absent). Replies contain the actual Knowledge result, use the default exchange and supplied queue, and retain correlation. Unsupported actions and invalid request fields receive structured errors. Reply publication uses mandatory routing and publisher confirms; failure reaches subscription retry handling, preserving reply metadata. Requests without `reply_to` remain fire-and-forget; `Request` returns dispatch status, not a synchronous remote result.
 
-Search/retrieval accept `status`, `tags`, `domain`, `min_confidence`, `exclude_source_agents`, and `tag_match`. The default `tag_match: :any` means tag overlap. Use `tag_match: :all` with both `llm_conversation_history` and the conversation-specific tag to isolate one conversation. Filtering also applies to chronological browse fallback. Search uses embedding task `:query`; ingestion uses `:document`.
+Search/retrieval accept `status`, `tags`, `domain`, `min_confidence`, `exclude_source_agents`, and `tag_match`. The default `query.tag_match` value of `any` means tag overlap. Use `tag_match: :all` with both `llm_conversation_history` and the conversation-specific tag to isolate one conversation. Filtering also applies to chronological browse fallback. Search uses embedding task `:query` and ingestion uses `:document`.
 
 ### Ownership Boundaries
 
@@ -250,10 +252,19 @@ extension. A partial section changes only the specified keys.
 | `visibility.max_envelope_depth` | 100 | Reject nested payloads that cannot be fully checked within this many object and array layers. |
 | `confidence.write_gate`, `confidence.novelty_gate` | 0.6, 0.3 | Publish an eligible insight only when both scores exceed their gates. Each gate accepts 0 through 1. |
 | `query.default_limit`, `query.retrieval_limit`, `query.default_min_confidence` | 10, 5, 0.3 | Supply omitted search and retrieval options, including HTTP requests. |
+| `query.semantic_statuses` | `["confirmed"]` | Select statuses for semantic searches through `handle_query`. Browsing with no status filter shows all non-archived rows. |
+| `query.retrieval_statuses` | `["confirmed", "candidate"]` | Supply omitted status filters for `query_knowledge` and `retrieve_relevant`. |
+| `query.min_semantic_chars` | 3 | Browse when trimmed text is shorter. Set to zero for semantic search on any nonempty text. Empty text still browses. |
+| `query.tag_match` | `any` | Choose `any` or `all` for tag matching when the request omits this field. |
+| `ingest.max_tags` | 5 | Limit normalized tags after checking the complete input for private data. Zero stores no tags. |
 | `graph.default_depth` | 2 | Supply the traversal depth when the caller omits it. |
 | `writeback.min_content_length`, `writeback.max_content_length` | 50, 4000 | Set the research response length required for capture and the characters retained. |
 | `writeback.min_tag_length`, `writeback.max_tags` | 3, 5 | Set the minimum word length and maximum number of derived tags. |
 | `corroboration.candidate_limit`, `corroboration.evidence_limit` | 100, 500 | Bound the candidate batch and each evidence search after visibility filtering. |
+| `maintenance.decay_page_size` | 500 | Read this many SQLite entries per decay page. Use a positive integer. |
+| `contradiction.min_confidence` | 0.0 | Exclude weaker comparison entries before contradiction classification. |
+| `gas.min_synthesis_facts` | 2 | Set the minimum facts required for a synthesis. Values below two are invalid. |
+| `entity_watchdog.history_batches`, `entity_watchdog.min_history_entries` | 4, 100 | Retain successful log fingerprints up to the larger of `log_limit × history_batches` and `min_history_entries`. Set both to zero to disable retention. |
 | `maintenance.reembed_limit` | 100 | Select the default re-embedding batch size. The existing request range is 1 through 1000. |
 | `expertise.critical_domain_threshold` | 3 | Raise departure severity to critical above this many sole-expert domains. |
 

@@ -5,7 +5,7 @@ require 'open3'
 require 'rbconfig'
 require 'legion/extensions/apollo/runners/gas'
 
-RSpec.describe Legion::Extensions::Apollo::Runners::Gas do
+RSpec.describe Legion::Extensions::Apollo::Runners::Gas, :apollo_database do
   let(:audit_event) do
     {
       request_id:            'req-1',
@@ -73,6 +73,14 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Gas do
     expect(Legion::Extensions::Apollo::Runners::Knowledge).not_to receive(:handle_ingest)
 
     expect(described_class.process(**audit_event)).to include(success: true, phases_completed: 0, reason: 'llm_unavailable')
+  end
+
+  it 'avoids invoking inference when the audit store is disconnected' do
+    allow(Legion::LLM).to receive(:started?).and_return(true)
+    expect(described_class).not_to receive(:gas_phase_comprehend)
+    Legion::Settings.with_overlay(data: { connected: false }) do
+      expect(described_class.process(**audit_event)).to include(success: false, phases_completed: 0, error: 'apollo_data_not_available')
+    end
   end
 
   it 'stores clean derived facts privately and scopes semantic lookup to the caller' do

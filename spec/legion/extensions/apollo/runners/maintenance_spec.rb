@@ -39,6 +39,22 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Maintenance do
         expect(Legion::Data::Model::Apollo::Entry[id: young].values).to include(status: 'candidate', confidence: 0.01)
       end
 
+      it 'applies the configured SQLite page size and rejects zero before iterating' do
+        3.times { Legion::Data::Model::Apollo::Entry.insert(status: 'candidate', confidence: 0.5, created_at: Time.now - (30 * 86_400)) }
+        statements = []
+        logger = Object.new
+        logger.define_singleton_method(:info) { |statement| statements << statement }
+        Legion::Data::Model::Apollo::Entry.db.loggers << logger
+        Legion::Settings.with_overlay(extensions: { apollo: { maintenance: { decay_page_size: 2 } } }) do
+          expect(host.run_decay_cycle).to include(success: true, decayed: 3)
+        end
+        # Sequel verifies the end of the filtered scan with one empty page.
+        expect(statements.grep(/SELECT .*ORDER BY .*LIMIT 2/).length).to eq(3)
+        Legion::Settings.with_overlay(extensions: { apollo: { maintenance: { decay_page_size: 0 } } }) do
+          expect { host.run_decay_cycle }.to raise_error(ArgumentError, /decay_page_size/)
+        end
+      end
+
       it 'applies approximately one day of power-law decay across 24 hourly cycles' do
         start_time = Time.now
         initial_confidence = 0.5
@@ -79,7 +95,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Maintenance do
       end
     end
 
-    context 'when relation persistence is unavailable' do
+    context 'when relation persistence is unavailable', :apollo_database do
       let(:mock_entry_class) { double('Apollo::Entry') }
 
       before do

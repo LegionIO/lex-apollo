@@ -11,11 +11,14 @@ module Legion
     module Apollo
       class Api < Sinatra::Base
         set :host_authorization, permitted: :any
+        include Legion::Data::Helper
         include Legion::Extensions::Apollo::Helpers::EntryVisibility
 
         class << self
+          include Legion::Data::Helper
+
           def stats_payload(now: Time.now, **)
-            return { error: 'apollo_data_not_available' } unless defined?(Legion::Data::Model::Apollo::Entry)
+            return { error: 'apollo_data_not_available' } unless data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry)
 
             by_status = grouped_counts(column: :status)
             by_status['active'] = Legion::Data::Model::Apollo::Entry.exclude(status: 'archived').count
@@ -74,7 +77,7 @@ module Legion
             return identity unless claims.is_a?(Hash) && !claims.empty? && caller
             return identity if caller.canonical_name.to_s.empty?
 
-            return identity unless defined?(Legion::Data::Model::Identity::Principal)
+            return identity unless data_connected? == true && defined?(Legion::Data::Model::Identity::Principal)
 
             principal = Legion::Data::Model::Identity::Principal[
               canonical_name: caller.canonical_name, kind: caller.kind.to_s, active: true
@@ -116,7 +119,7 @@ module Legion
 
         # Health check
         get '/api/apollo/health' do
-          available = !defined?(Legion::Data::Model::Apollo::Entry).nil?
+          available = data_connected? == true && !defined?(Legion::Data::Model::Apollo::Entry).nil?
           json_dump({ status: available ? 'ok' : 'degraded', data_available: available })
         end
 
@@ -128,7 +131,6 @@ module Legion
           query_options = {
             query:                   req[:query],
             tags:                    req[:tags],
-            tag_match:               req[:tag_match] || :any,
             exclude_source_agents:   req[:exclude_source_agents] || [],
             domain:                  req[:domain],
             agent_id:                req[:agent_id] || 'api',
@@ -137,6 +139,7 @@ module Legion
           query_options[:limit] = req[:limit] if req[:limit]
           query_options[:min_confidence] = req[:min_confidence] if req[:min_confidence]
           query_options[:status] = req[:status] if req.key?(:status)
+          query_options[:tag_match] = req[:tag_match] if req[:tag_match]
 
           result = runner.handle_query(**query_options)
           status result[:success] ? 200 : 500
@@ -200,7 +203,6 @@ module Legion
           retrieve_options = {
             query:                   req[:query],
             tags:                    req[:tags],
-            tag_match:               req[:tag_match] || :any,
             exclude_source_agents:   req[:exclude_source_agents] || [],
             domain:                  req[:domain],
             requesting_principal_id: apollo_request_identity[:identity_principal_id] || 0
@@ -208,6 +210,7 @@ module Legion
           retrieve_options[:limit] = req[:limit] if req[:limit]
           retrieve_options[:min_confidence] = req[:min_confidence] if req[:min_confidence]
           retrieve_options[:status] = req[:status] if req.key?(:status)
+          retrieve_options[:tag_match] = req[:tag_match] if req[:tag_match]
 
           result = runner.retrieve_relevant(**retrieve_options)
           status result[:success] ? 200 : 500

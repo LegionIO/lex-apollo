@@ -37,6 +37,27 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Contradictions do
     expect(described_class.scan_pending_contradictions).to include(success: true, processed: 1)
   end
 
+  it 'applies minimum confidence before presenting a similar entry to the classifier', :apollo_database do
+    embedding = ApolloSpecEmbedding.result
+    attributes = { status: 'confirmed', tags: '[]', embedding: Legion::JSON.dump(embedding[:vector]),
+                   embedding_dimensions: 2, embedding_space_id: embedding[:embedding_provenance][:space_id],
+                   embedding_provenance: Legion::JSON.dump(embedding[:embedding_provenance]) }
+    seed = Legion::Data::Model::Apollo::Entry.insert(attributes.merge(content: 'seed', confidence: 0.9))
+    Legion::Data::Model::Apollo::Entry.insert(attributes.merge(content: 'weak', confidence: 0.3))
+    allow(Legion::LLM).to receive(:started?).and_return(true)
+    allow(Legion::LLM).to receive(:structured).and_return(data: { contradicts: false })
+    Legion::Settings.with_overlay(extensions: { apollo: { contradiction: { min_confidence: 0.5 } } }) do
+      described_class.enqueue(entry_id: seed)
+      expect(described_class.scan_pending_contradictions).to include(success: true)
+      expect(Legion::LLM).not_to have_received(:structured)
+    end
+    Legion::Settings.with_overlay(extensions: { apollo: { contradiction: { min_confidence: 0.0 } } }) do
+      described_class.enqueue(entry_id: seed)
+      expect(described_class.scan_pending_contradictions).to include(success: true)
+      expect(Legion::LLM).to have_received(:structured).once
+    end
+  end
+
   it 'requeues failed entries while consuming independent successful work' do
     allow(described_class).to receive(:contradictions_detect) do |entry_id:|
       raise Sequel::Error, 'temporary database failure' if entry_id == 41

@@ -1,10 +1,14 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/apollo/settings'
+
 module Legion
   module Extensions
     module Apollo
       module Helpers
         module TagNormalizer
+          include Legion::Settings::Helper
+
           ALIASES = {
             'c#' => 'csharp', '.net' => 'dotnet', 'c++' => 'cplusplus',
             'node.js' => 'nodejs', 'vue.js' => 'vuejs', 'react.js' => 'reactjs'
@@ -22,7 +26,7 @@ module Legion
             tag.empty? ? nil : tag
           end
 
-          def tag_normalize_all(tags:, max: 5, **)
+          def tag_normalize_all(tags:, max: settings[:ingest][:max_tags], **)
             Array(tags)
               .filter_map { |tag| tag_normalize(raw: tag) }
               .uniq

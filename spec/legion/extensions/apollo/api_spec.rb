@@ -8,7 +8,7 @@ require 'spec_helper'
 require 'legion/extensions/apollo/api'
 
 RSpec.describe Legion::Extensions::Apollo::Api do
-  describe '.stats_payload' do
+  describe '.stats_payload', :apollo_database do
     let(:entry_model) { class_double('Legion::Data::Model::Apollo::Entry') }
     let(:relation_model) { class_double('Legion::Data::Model::Apollo::Relation', count: 4) }
     let(:status_counts) do

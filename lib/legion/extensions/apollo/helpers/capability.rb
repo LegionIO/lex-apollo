@@ -21,7 +21,7 @@ module Legion
           end
 
           def capability_can_write?
-            return false unless settings[:data][:apollo_write] == true && defined?(Legion::Data::Model::Apollo::Entry)
+            return false unless settings[:data][:apollo_write] == true && data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry)
 
             data_can_write?(Legion::Data::Model::Apollo::Entry.table_name)
           end

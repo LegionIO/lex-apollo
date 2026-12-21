@@ -13,6 +13,7 @@ module Legion
       module Runners
         module Request
           include Legion::Settings::Helper
+          include Legion::Data::Helper
           include Legion::Logging::Helper
           include Legion::Transport::Helper
           include Legion::Extensions::Apollo::Helpers::EntryVisibility
@@ -44,7 +45,7 @@ module Legion
             return entry_rejection if entry_restricted?(payload: options.merge(tags: tags, text: text))
 
             limit = Legion::Extensions::Apollo::Helpers::SearchInputs.normalize_limit(value: limit)
-            if defined?(Legion::Data::Model::Apollo::Entry)
+            if data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry)
               Legion::Extensions::Apollo::Runners::Knowledge.handle_query(query: text, limit: limit, min_confidence: min_confidence,
                                                                           tags: tags, domain: domain, agent_id: agent_id, **options)
             elsif transport_session_open?
@@ -61,7 +62,7 @@ module Legion
             return entry_rejection if entry_restricted?(payload: options.merge(tags: tags, text: text))
 
             limit = Legion::Extensions::Apollo::Helpers::SearchInputs.normalize_limit(value: limit)
-            if defined?(Legion::Data::Model::Apollo::Entry)
+            if data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry)
               Legion::Extensions::Apollo::Runners::Knowledge.retrieve_relevant(query: text, limit: limit, min_confidence: min_confidence,
                                                                                tags: tags, domain: domain, **options)
             elsif transport_session_open?
@@ -75,7 +76,7 @@ module Legion
           def ingest(content:, content_type:, tags: [], source_agent: 'unknown', **options)
             return entry_rejection if entry_restricted?(payload: options.merge(tags: tags, content: content))
 
-            if defined?(Legion::Data::Model::Apollo::Entry)
+            if data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry)
               Legion::Extensions::Apollo::Runners::Knowledge.handle_ingest(content: content, content_type: content_type,
                                                                            tags: tags, source_agent: source_agent, **options)
             elsif transport_session_open?
@@ -90,7 +91,7 @@ module Legion
                        relation_types: nil, agent_id: 'unknown', **options)
             return entry_rejection if entry_restricted?(payload: options)
 
-            if defined?(Legion::Data::Model::Apollo::Entry)
+            if data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry)
               Legion::Extensions::Apollo::Runners::Knowledge.handle_traverse(entry_id: entry_id, depth: depth,
                                                                              relation_types: relation_types, agent_id: agent_id, **options)
             elsif transport_session_open?

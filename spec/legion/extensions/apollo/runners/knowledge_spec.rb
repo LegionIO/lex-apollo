@@ -234,6 +234,15 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
     context 'when Apollo data is available', :apollo_database do
       include_context 'persisted knowledge'
 
+      it 'limits stored tags after inspecting the complete incoming list for private data' do
+        Legion::Settings.with_overlay(extensions: { apollo: { ingest: { max_tags: 1 } } }) do
+          hidden = host.handle_ingest(content: 'private fixture', tags: %w[ordinary gaia_private])
+          expect(hidden).to include(success: false, error: 'private_gaia_state')
+          result = host.handle_ingest(content: 'valid fixture', tags: %w[ordinary secondary])
+          expect(Legion::JSON.load(entry_model[result[:entry_id]].tags)).to eq(['ordinary'])
+        end
+      end
+
       it 'persists a novel candidate that can be retrieved in the generated embedding space' do
         result = host.handle_ingest(content: 'Ruby is great', content_type: 'fact',
                                     tags: ['Ruby'], source_agent: 'agent-1')
@@ -408,7 +417,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
       end
     end
 
-    context 'when semantic query access logging is unavailable' do
+    context 'when semantic query access logging is unavailable', :apollo_database do
       let(:mock_entry_class) { double('Apollo::Entry') }
 
       before do
@@ -455,6 +464,29 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
 
       let!(:candidate) { persisted_entry(content: 'Candidate fact', status: 'candidate') }
       let!(:confirmed) { persisted_entry(content: 'Confirmed fact', tags: '["clinical"]', knowledge_domain: 'clinical') }
+
+      it 'uses the configured semantic threshold while keeping an empty query in browse mode' do
+        Legion::Settings.with_overlay(extensions: { apollo: { query: { min_semantic_chars: 5 } } }) do
+          expect(host.handle_query(query: 'ruby')).to include(mode: :browse, count: 2)
+        end
+        Legion::Settings.with_overlay(extensions: { apollo: { query: { min_semantic_chars: 0 } } }) do
+          expect(host.handle_query(query: 'x')[:entries]).to contain_exactly(include(id: confirmed.id))
+          expect(host.handle_query(query: '')).to include(mode: :browse, count: 2)
+        end
+      end
+
+      it 'keeps semantic and retrieval defaults distinct and honors explicit status and match filters' do
+        original = Legion::Settings[:extensions][:apollo][:query]
+        Legion::Settings[:extensions][:apollo][:query] = original.merge(semantic_statuses: ['candidate'], retrieval_statuses: ['confirmed'], tag_match: 'all')
+        expect(host.handle_query(query: 'ruby')[:entries]).to contain_exactly(include(id: candidate.id))
+        expect(host.retrieve_relevant(query: 'ruby')[:entries]).to contain_exactly(include(id: confirmed.id))
+        expect(host.query_knowledge(query: 'ruby')[:entries]).to contain_exactly(include(id: confirmed.id))
+        expect(host.handle_query(query: 'ruby', status: [:confirmed])[:entries]).to contain_exactly(include(id: confirmed.id))
+        expect(host.handle_query(query: '', tags: %w[ruby clinical])[:entries]).to be_empty
+        expect(host.handle_query(query: '', tags: %w[ruby clinical], tag_match: 'any')[:count]).to eq(2)
+      ensure
+        Legion::Settings[:extensions][:apollo][:query] = original
+      end
 
       it 'includes candidates without generating an embedding' do
         expect(Legion::LLM::Call::Embeddings).not_to receive(:generate)

@@ -9,12 +9,13 @@ module Legion
     module Apollo
       module Runners
         module Expertise
+          include Legion::Data::Helper
           include Legion::Logging::Helper
           include Legion::Settings::Helper
           extend self
 
           def get_expertise(domain:, min_proficiency: settings[:expertise][:initial_proficiency], **)
-            return { success: false, error: 'apollo_data_not_available' } unless defined?(Legion::Data::Model::Apollo::Expertise)
+            return { success: false, error: 'apollo_data_not_available' } unless data_connected? == true && defined?(Legion::Data::Model::Apollo::Expertise)
 
             entries = Legion::Data::Model::Apollo::Expertise.where(domain: domain).where { proficiency >= min_proficiency }.order(Sequel.desc(:proficiency)).all
             formatted = entries.map(&:values)
@@ -25,7 +26,7 @@ module Legion
           end
 
           def domains_at_risk(min_agents: settings[:expertise][:min_agents_at_risk], **)
-            return { success: false, error: 'apollo_data_not_available' } unless defined?(Legion::Data::Model::Apollo::Expertise)
+            return { success: false, error: 'apollo_data_not_available' } unless data_connected? == true && defined?(Legion::Data::Model::Apollo::Expertise)
 
             agent_count = Sequel.function(:count, :agent_id).distinct
             domains = Legion::Data::Model::Apollo::Expertise.select_group(:domain).select_append(agent_count.as(:agent_count))
@@ -37,7 +38,7 @@ module Legion
           end
 
           def agent_profile(agent_id:, **)
-            return { success: false, error: 'apollo_data_not_available' } unless defined?(Legion::Data::Model::Apollo::Expertise)
+            return { success: false, error: 'apollo_data_not_available' } unless data_connected? == true && defined?(Legion::Data::Model::Apollo::Expertise)
 
             entries = Legion::Data::Model::Apollo::Expertise.where(agent_id: agent_id).order(:domain).all.map(&:values)
             { success: true, agent_id: agent_id, entries: entries, count: entries.size }
@@ -47,7 +48,7 @@ module Legion
           end
 
           def aggregate(**)
-            unless defined?(Legion::Data::Model::Apollo::Entry) && defined?(Legion::Data::Model::Apollo::Expertise)
+            unless data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry) && defined?(Legion::Data::Model::Apollo::Expertise)
               log.warn('Apollo Expertise.aggregate skipped: apollo_data_not_available')
               return { success: false, error: 'apollo_data_not_available' }
             end

@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'legion/data'
 require 'legion/settings/helper'
 require 'legion/logging/helper'
 require 'legion/extensions/apollo/helpers/embedding'
@@ -13,6 +14,7 @@ module Legion
       module Runners
         module Search
           include Legion::Settings::Helper
+          include Legion::Data::Helper
           include Legion::Logging::Helper
           include Legion::Extensions::Apollo::Helpers::Embedding
           include Legion::Extensions::Apollo::Helpers::EntryVisibility
@@ -40,6 +42,10 @@ module Legion
             end
             raise ArgumentError, 'Apollo search limit must be a positive integer' unless limit.is_a?(Integer) && limit.positive?
 
+            unless data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry)
+              return { success: false, error: 'apollo_data_not_available', entries: [], count: 0 }
+            end
+
             matches = Legion::Data::Model::Apollo::Entry.select(*RESULT_COLUMNS, :embedding)
                                                         .where(embedding_space_id: provenance[:space_id], embedding_dimensions: provenance[:dimensions])
                                                         .exclude(embedding: nil).where(search_filters(**filters))
@@ -56,14 +62,15 @@ module Legion
 
           private
 
-          def search_filters(min_confidence: settings[:query][:default_min_confidence], statuses: %w[confirmed candidate], **filters)
+          def search_filters(min_confidence: settings[:query][:default_min_confidence], statuses: settings[:query][:retrieval_statuses],
+                             tag_match: settings[:query][:tag_match], **filters)
             conditions = [
               entry_visibility(requesting_principal_id: filters[:requesting_principal_id]),
               Sequel[:confidence] >= min_confidence
             ]
-            conditions << { status: statuses } if statuses&.any?
+            conditions << { status: Array(statuses).map(&:to_s) } unless Array(statuses).empty?
             conditions << { knowledge_domain: filters[:domain] } if filters[:domain]
-            conditions << storage_tag_filter(tags: filters[:tags], tag_match: filters[:tag_match]) if filters[:tags]&.any?
+            conditions << storage_tag_filter(tags: filters[:tags], tag_match: tag_match) unless Array(filters[:tags]).empty?
             conditions << Sequel.|({ source_agent: nil }, Sequel.~(source_agent: filters[:exclude_source_agents])) if filters[:exclude_source_agents]&.any?
             if filters[:access_scope]
               scope = filters[:access_scope].to_s

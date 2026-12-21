@@ -5,6 +5,7 @@
 ### Added
 - Rank approved local excerpts with `Legion::Extensions::Apollo::Helpers::ReferenceEvidence.reference_evidence`. The caller supplies the scope and matching block. A missing matcher produces no evidence.
 - Configure reference counts, rarity smoothing, visibility depth, writeback tag budgets, corroboration scans, re-embedding batches and departure severity under `extensions.apollo`. Reference and visibility ceilings still apply.
+- Configure query status filters, the minimum semantic search length, tag matching and ingestion limits, SQLite decay pages, contradiction confidence, the synthesis fact minimum and watchdog history under `extensions.apollo`.
 
 ### Changed
 - Register Apollo defaults once with `legion-settings >= 1.4.5`. Hosted and standalone calls now use the framework's merged settings and request overlays. Report exceptions through `legion-logging >= 1.5.0`.
@@ -18,6 +19,8 @@
 - Reject wrapped evidence and legacy owner digests before ranking or delivery. Report private audit failures as `audit_processing_failed` without exposing their content.
 
 ### Fixed
+- Require both an active global data connection and the operation's optional models. Retained model classes can no longer route requests into a disconnected database or leave the health endpoint reporting success.
+- Limit reads to verified ownership paths when identity or group membership models are unavailable.
 - Load Apollo defaults for standalone publication and client queries before extension startup. HTTP search, retrieval and traversal now respect the configured runner defaults.
 - Reject GAIA relationship snapshots and private partner context before shared ingestion, model calls, broker publication, and automatic research writeback.
 - Exclude legacy tracker tags and private source metadata from browsing, semantic ranking, every traversal hop, mesh redistribution, corroboration and document re-embedding. Reject inactive identity aliases and expired or stale team memberships.

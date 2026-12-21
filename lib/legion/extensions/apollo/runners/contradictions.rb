@@ -15,6 +15,7 @@ module Legion
     module Apollo
       module Runners
         module Contradictions
+          include Legion::Data::Helper
           include Legion::Logging::Helper
           include Legion::Settings::Helper
           include Legion::Extensions::Apollo::Helpers::EntryVisibility
@@ -52,7 +53,9 @@ module Legion
           private
 
           def contradictions_detect(entry_id:, **)
-            raise 'Apollo data is unavailable for contradiction scanning' unless defined?(Legion::Data::Model::Apollo::Entry)
+            unless data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry) && defined?(Legion::Data::Model::Apollo::Relation)
+              raise 'Apollo data is unavailable for contradiction scanning'
+            end
 
             entry = Legion::Data::Model::Apollo::Entry.where(entry_visibility).with_pk(entry_id)
             return { success: true, contradictions: [] } unless entry && entry.status != 'archived'
@@ -62,13 +65,15 @@ module Legion
             return { success: true, contradictions: [] } unless embedding_valid?(vector: embedding, provenance: provenance, task: :document)
             return { success: true, contradictions: [] } if entry.access_scope != 'global' && !entry.identity_principal_id.to_i.positive?
 
-            similar = Legion::Extensions::Apollo::Runners::Search.semantic_search(
+            search = Legion::Extensions::Apollo::Runners::Search.semantic_search(
               embedding: embedding, provenance: provenance,
               limit: settings[:contradiction][:similar_limit] + 1,
-              min_confidence: 0.0, statuses: %w[candidate confirmed], domain: entry.knowledge_domain,
+              min_confidence: settings[:contradiction][:min_confidence], statuses: %w[candidate confirmed], domain: entry.knowledge_domain,
               access_scope: entry.access_scope, identity_principal_id: entry.identity_principal_id
-            ).fetch(:entries)
-            contradictions = similar.filter_map do |existing|
+            )
+            raise IOError, 'Apollo data is unavailable for contradiction scanning' if search[:success] == false
+
+            contradictions = search.fetch(:entries).filter_map do |existing|
               next if existing[:id] == entry_id
               next unless 1.0 - existing[:distance] > settings[:contradiction][:similarity_threshold]
               next unless contradictions_llm_conflict?(content_a: entry.content, content_b: existing[:content])

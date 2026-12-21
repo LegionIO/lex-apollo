@@ -51,7 +51,7 @@ module Legion
             parsed
           end
 
-          def storage_tag_filter(tags:, tag_match: :any, **)
+          def storage_tag_filter(tags:, tag_match:, **)
             values = storage_serialize_tags(tags: tags)
             if Legion::Data::Model::Apollo::Entry.db.database_type == :postgres
               operator = tag_match.to_s == 'all' ? '@>' : '&&'

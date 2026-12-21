@@ -13,6 +13,7 @@ module Legion
     module Apollo
       module Runners
         module EntityWatchdog
+          include Legion::Data::Helper
           include Legion::Logging::Helper
           include Legion::Settings::Helper
           extend self
@@ -20,13 +21,17 @@ module Legion
           def scan_and_ingest(**)
             return { success: true, ingested: 0, reason: :disabled } unless settings[:entity_watchdog][:enabled] == true
 
-            return { success: false, error: 'task_log_not_available', ingested: 0 } unless defined?(Legion::Data::Model::TaskLog)
+            return { success: false, error: 'task_log_not_available', ingested: 0 } unless data_connected? == true && defined?(Legion::Data::Model::TaskLog)
 
             task_logs = entity_watchdog_recent_task_logs
             return { success: true, ingested: 0, reason: :no_logs } if task_logs.empty?
 
             @entity_watchdog_processed_hashes ||= {}
-            hash_limit = [settings[:entity_watchdog][:log_limit] * 4, 100].max
+            batches = settings[:entity_watchdog][:history_batches]
+            minimum = settings[:entity_watchdog][:min_history_entries]
+            entity_watchdog_validate_history(batches: batches, minimum: minimum)
+            hash_limit = [settings[:entity_watchdog][:log_limit] * batches, minimum].max
+            @entity_watchdog_processed_hashes.shift while @entity_watchdog_processed_hashes.size > hash_limit
             ingested = 0
             failed = 0
             task_logs.each do |task_log|
@@ -53,6 +58,12 @@ module Legion
           end
 
           private
+
+          def entity_watchdog_validate_history(batches:, minimum:, **)
+            return if [batches, minimum].all? { |value| value.is_a?(Integer) && !value.negative? }
+
+            raise ArgumentError, 'watchdog history settings must be nonnegative integers'
+          end
 
           def entity_watchdog_recent_task_logs
             cutoff = Time.now - settings[:entity_watchdog][:lookback_seconds]

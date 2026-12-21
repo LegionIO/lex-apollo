@@ -15,6 +15,7 @@ module Legion
     module Apollo
       module Runners
         module Gas
+          include Legion::Data::Helper
           include Legion::Logging::Helper
           include Legion::Settings::Helper
           include Legion::Extensions::Apollo::Helpers::EntryVisibility
@@ -34,6 +35,11 @@ module Legion
             return { success: true, phases_completed: 0, reason: 'disabled' } unless settings[:gas][:enabled] == true
             return { success: true, phases_completed: 0, reason: 'unsafe_audit_event' } unless gas_persistable_event?(event: audit_event)
             return { success: true, phases_completed: 0, reason: 'llm_unavailable' } unless Legion::LLM.started?
+
+            unless data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry) &&
+                   defined?(Legion::Data::Model::Apollo::Expertise) && defined?(Legion::Data::Model::Apollo::AccessLog)
+              return { success: false, phases_completed: 0, error: 'apollo_data_not_available' }
+            end
 
             log.debug("GAS process start request_id=#{audit_event[:request_id] || 'nil'} messages=#{Array(audit_event[:messages]).size} response_length=#{audit_event[:response_content].to_s.length}") # rubocop:disable Layout/LineLength
 
@@ -125,7 +131,10 @@ module Legion
 
           # Phase 4: Synthesize - generate derivative knowledge
           def gas_phase_synthesize(facts, _relations)
-            if facts.length < 2
+            minimum = settings[:gas][:min_synthesis_facts]
+            raise ArgumentError, 'min_synthesis_facts must be an integer of at least two' unless minimum.is_a?(Integer) && minimum >= 2
+
+            if facts.length < minimum
               log.debug("GAS phase_synthesize skipped reason=insufficient_facts facts=#{facts.length}")
               return []
             end
@@ -194,7 +203,7 @@ module Legion
           def gas_deposit_relations(relations:, source_ids:)
             counts = { relations: 0, relations_failed: 0, relations_skipped: 0 }
             return counts if relations.empty?
-            unless defined?(Legion::Data::Model::Apollo::Entry) && defined?(Legion::Data::Model::Apollo::Relation)
+            unless data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry) && defined?(Legion::Data::Model::Apollo::Relation)
               return counts.merge(relations_failed: relations.size)
             end
 
@@ -215,7 +224,7 @@ module Legion
               end
 
               key = [source.id, target.id, type]
-              if source.id == target.id || gas_relation_crosses_scope?(source: source, target: target) || seen[key]
+              if seen[key] || !gas_relation_allowed?(source: source, target: target)
                 counts[:relations_skipped] += 1
                 next
               end
@@ -236,9 +245,9 @@ module Legion
               confidence.between?(settings[:gas][:relate_confidence_gate], 1.0)
           end
 
-          def gas_relation_crosses_scope?(source:, target:)
-            source[:access_scope] != target[:access_scope] ||
-              source[:identity_principal_id] != target[:identity_principal_id]
+          def gas_relation_allowed?(source:, target:, **)
+            source.id != target.id && source[:access_scope] == target[:access_scope] &&
+              source[:identity_principal_id] == target[:identity_principal_id]
           end
 
           def gas_fetch_similar_entries(facts:, requesting_principal_id: nil, **)

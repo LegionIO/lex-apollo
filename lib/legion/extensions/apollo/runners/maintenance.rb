@@ -16,6 +16,7 @@ module Legion
     module Apollo
       module Runners
         module Maintenance
+          include Legion::Data::Helper
           include Legion::Logging::Helper
           include Legion::Settings::Helper
           include Legion::Extensions::Apollo::Helpers::Confidence
@@ -26,7 +27,7 @@ module Legion
           extend self
 
           def force_decay(factor: settings[:maintenance][:force_decay_factor], **)
-            return { action: :force_decay, factor: factor } unless defined?(Legion::Data::Model::Apollo::Entry)
+            return { action: :force_decay, factor: factor } unless data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry)
             return { success: false, error: 'invalid_factor' } unless factor.is_a?(Numeric) && factor.real? && factor.finite? && factor.between?(0.0, 1.0)
 
             decayed = Legion::Data::Model::Apollo::Entry
@@ -39,7 +40,7 @@ module Legion
           end
 
           def archive_stale(days: settings[:stale_days], **)
-            return { action: :archive_stale, days: days } unless defined?(Legion::Data::Model::Apollo::Entry)
+            return { action: :archive_stale, days: days } unless data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry)
             return { success: false, error: 'invalid_days' } unless days.is_a?(Numeric) && days.real? && days.finite? && days >= 0
 
             now = Time.now
@@ -55,7 +56,9 @@ module Legion
           end
 
           def resolve_dispute(entry_id:, resolution:, **)
-            return { action: :resolve_dispute, entry_id: entry_id, resolution: resolution } unless defined?(Legion::Data::Model::Apollo::Entry)
+            unless data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry)
+              return { action: :resolve_dispute, entry_id: entry_id, resolution: resolution }
+            end
 
             target_status = case resolution.to_s
                             when 'accept', 'keep' then 'confirmed'
@@ -91,7 +94,7 @@ module Legion
             cycle_alpha = alpha * (settings[:actors][:decay_interval].to_f / 86_400.0)
 
             log.debug("Apollo Maintenance.run_decay_cycle alpha=#{alpha} min_confidence=#{min_confidence} min_age_hours=#{min_age_hours}")
-            unless defined?(Legion::Data::Model::Apollo::Entry)
+            unless data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry)
               log.warn('Apollo Maintenance.run_decay_cycle skipped: apollo_data_not_available')
               return { success: false, decayed: 0, archived: 0, error: 'apollo_data_not_available' }
             end
@@ -136,6 +139,7 @@ module Legion
 
           def check_corroboration(**)
             missing = []
+            missing << 'connection' unless data_connected? == true
             missing << 'entry' unless defined?(Legion::Data::Model::Apollo::Entry)
             missing << 'relation' unless defined?(Legion::Data::Model::Apollo::Relation)
             unless missing.empty?
@@ -177,7 +181,7 @@ module Legion
 
           def reembed_entries(limit: settings[:maintenance][:reembed_limit],
                               after_id: nil, from_space_id: nil, legacy_only: true, **routing)
-            return { success: false, error: 'apollo_data_not_available' } unless defined?(Legion::Data::Model::Apollo::Entry)
+            return { success: false, error: 'apollo_data_not_available' } unless data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry)
             return { success: false, error: 'invalid_limit' } unless limit.is_a?(Integer) && limit.between?(1, 1000)
             return { success: false, error: 'invalid_legacy_only' } unless [true, false].include?(legacy_only)
 
@@ -236,13 +240,16 @@ module Legion
 
           def maintenance_decay_sqlite_entries(alpha:, cycle_alpha:, min_confidence:, min_age_hours:, **)
             now = Time.now
+            page_size = settings[:maintenance][:decay_page_size]
+            raise ArgumentError, 'decay_page_size must be a positive integer' unless page_size.is_a?(Integer) && page_size.positive?
+
             cutoff = now - (min_age_hours * 3600)
             entries = Legion::Data::Model::Apollo::Entry.exclude(status: 'archived')
                                                         .where(Sequel.function(:coalesce, :updated_at, :created_at) < cutoff)
             decayed = 0
             archived = 0
             Legion::Data::Model::Apollo::Entry.db.transaction do
-              entries.order(:id).paged_each(rows_per_fetch: 500, strategy: :filter) do |entry|
+              entries.order(:id).paged_each(rows_per_fetch: page_size, strategy: :filter) do |entry|
                 timestamp = entry[:updated_at] || entry[:created_at]
                 age_days = [(now - timestamp.to_time) / 86_400.0, 1.0].max
                 confidence = entry[:confidence].to_f * ((age_days / (age_days + 1.0))**cycle_alpha)

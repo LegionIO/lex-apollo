@@ -20,7 +20,7 @@ module Legion
           end
 
           def enabled? # rubocop:disable Legion/Extension/ActorEnabledSideEffects
-            settings[:data][:apollo_write] == true
+            settings[:data][:apollo_write] == true && data_connected? == true && !defined?(Legion::Data::Model::Apollo::Entry).nil?
           end
         end
       end

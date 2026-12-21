@@ -113,3 +113,5 @@ require 'legion/data/models/identity/providers'
 require 'legion/data/models/identity/identity'
 require 'legion/data/models/identity/group_memberships'
 require 'legion/data/models/task_log'
+
+Legion::Settings[:data][:connected] = true

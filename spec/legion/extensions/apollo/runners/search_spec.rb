@@ -141,6 +141,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Search, :apollo_database do
       database.extension(:pg_array, :pg_json)
       Legion::Data::Connection.sequel = database
       Sequel::Model.db = database
+      Legion::Settings[:data][:connected] = true
       require 'legion/data/models/apollo/entries'
       require 'legion/data/models/apollo/relation'
       require 'legion/data/models/identity/identity'
