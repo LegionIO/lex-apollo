@@ -8,8 +8,15 @@ require 'legion/logging'
 require 'legion/settings'
 require 'legion/transport'
 require 'legion/extensions/helpers/lex'
+require 'legion/extensions/actors/subscription'
 require 'legion/extensions/builders/runners'
 require 'legion/extensions/apollo'
+require_relative 'apollo_database'
+require 'legion/extensions/apollo/actors/gas_subscriber'
+require 'legion/extensions/apollo/actors/ingest'
+require 'legion/extensions/apollo/actors/query_responder'
+require 'legion/extensions/apollo/actors/writeback_store'
+require 'legion/extensions/apollo/actors/writeback_vectorize'
 require 'legion/tools/base'
 require 'legion/tools/discovery'
 require 'mcp'
@@ -18,9 +25,9 @@ require 'legion/mcp/tool_adapter'
 module ApolloSearchTools
   class << self
     def run(**)
-      Legion::Settings[:extensions][:apollo] = Legion::Extensions::Apollo.default_settings
       Legion::Settings[:extensions][:apollo][:query][:default_limit] = 9
       Legion::Settings[:extensions][:apollo][:query][:retrieval_limit] = 7
+      verify_subscriptions
       searches = []
       install_backends(searches: searches)
       verify_runner(runner: Legion::Extensions::Apollo::Runners::Knowledge, field: :query,
@@ -32,12 +39,23 @@ module ApolloSearchTools
 
     private
 
-    def install_backends(searches:)
-      entry = Struct.new(:db).new(:fixture)
-      [Legion::Extensions::Apollo::Runners::Knowledge, Legion::Extensions::Apollo::Runners::Request].each do |runner|
-        runner.define_singleton_method(:data_model_entry) { entry }
+    def verify_subscriptions
+      [
+        [Legion::Extensions::Apollo::Actor::GasSubscriber, :process, true],
+        [Legion::Extensions::Apollo::Actor::Ingest, :handle_ingest, true],
+        [Legion::Extensions::Apollo::Actor::QueryResponder, :handle_request, false],
+        [Legion::Extensions::Apollo::Actor::WritebackStore, :handle_ingest, true],
+        [Legion::Extensions::Apollo::Actor::WritebackVectorize, :handle_vectorize, false]
+      ].each do |actor_class, function, use_runner|
+        actor = actor_class.allocate
+        raise "wrong settings for #{actor_class}" unless actor.settings[:query][:default_limit] == 9
+        raise "wrong dispatch for #{actor_class}" unless actor.find_function({}).to_sym == function && actor.runner_class.respond_to?(function)
+        raise "wrong execution flags for #{actor_class}" unless actor.use_runner? == use_runner && !actor.check_subtask? && !actor.generate_task?
+        raise "custom retry policy on #{actor_class}" unless actor.method(:reject_or_retry).owner == Legion::Extensions::Actors::Subscription
       end
-      Legion::Extensions::Apollo::Runners::Knowledge.define_singleton_method(:data_model_access_log) { :fixture }
+    end
+
+    def install_backends(searches:)
       Legion::Extensions::Apollo::Runners::Embedding.define_singleton_method(:generate) { |**| { vector: [1.0], provenance: {} } }
       Legion::Extensions::Apollo::Runners::Search.define_singleton_method(:semantic_search) do |**input|
         searches << input

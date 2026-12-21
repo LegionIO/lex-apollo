@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'sequel'
+require 'legion/data'
 require 'legion/extensions/apollo/settings'
 
 module Legion
@@ -27,8 +28,14 @@ module Legion
           # A request can contain multiple content blocks, matches or metadata
           # layers. Reject it if we cannot finish checking every layer.
           def entry_restricted?(payload:, **)
-            policy = Legion::Extensions::Apollo.policy(section: :visibility)
-            entry_layer_restricted?(payload: payload, remaining: policy[:max_envelope_depth])
+            # Sinatra and Transport have their own settings methods. Use Apollo's
+            # native settings helper consistently across all incoming envelopes.
+            depth = Legion::Extensions::Apollo.settings[:visibility][:max_envelope_depth]
+            unless depth.is_a?(Integer) && depth.between?(1, Legion::Extensions::Apollo::MAX_ENVELOPE_DEPTH)
+              raise ArgumentError, 'invalid visibility max_envelope_depth'
+            end
+
+            entry_layer_restricted?(payload: payload, remaining: depth)
           end
 
           def entry_layer_restricted?(payload:, remaining:, **)
@@ -38,6 +45,7 @@ module Legion
 
                          payload.each_value
                        when Array then payload
+                       when ::Data then [payload.to_h]
                        else return false
                        end
             return true unless remaining.positive?
@@ -77,28 +85,20 @@ module Legion
             { success: false, error: 'private_gaia_state' }
           end
 
-          def visible_entries(dataset:, requesting_principal_id: nil, **)
-            sql = entry_visibility_sql(adapter: dataset.db.database_type, requesting_principal_id: requesting_principal_id)
-            return dataset.where(Sequel.lit(sql)) unless requesting_principal_id
+          def entry_visibility(requesting_principal_id: nil, **)
+            shared = Sequel.lit(shared_entry_sql(adapter: Legion::Data::Model::Apollo::Entry.db.database_type))
+            return shared unless requesting_principal_id
 
-            dataset.where(Sequel.lit(sql, requesting_principal_id: requesting_principal_id))
-          end
-
-          def entry_visibility_sql(adapter:, qualified: false, requesting_principal_id: nil, **)
-            criteria = [shared_entry_sql(adapter: adapter, qualified: qualified)]
-            criteria << entry_access_scope_sql(qualified: qualified, global_only: requesting_principal_id.zero?) if requesting_principal_id
-            criteria.join(' AND ')
+            Sequel.&(shared, entry_access_scope(requesting_principal_id: requesting_principal_id))
           end
 
           # Previous clients could promote local records as global. Filter each
           # candidate before ranking, graph expansion, export or re-embedding.
           # The only interpolated values are fixed schema names and tag constants.
-          def shared_entry_sql(adapter:, qualified: false, **)
-            prefix = qualified ? 'e.' : ''
-            field = "#{prefix}tags"
+          def shared_entry_sql(adapter:, **)
             source = case adapter
-                     when :postgres then "unnest(#{field}) AS markers(value)"
-                     when :sqlite then "json_each(CASE WHEN json_valid(#{field}) THEN #{field} ELSE '[]' END) AS markers"
+                     when :postgres then 'unnest(tags) AS markers(value)'
+                     when :sqlite then "json_each(CASE WHEN json_valid(tags) THEN tags ELSE '[]' END) AS markers"
                      else raise ArgumentError, 'unsupported Apollo adapter'
                      end
             key = "lower(replace(replace(replace(trim(markers.value), '-', ''), '_', ''), ' ', ''))"
@@ -109,9 +109,10 @@ module Legion
               "(#{key} = '#{name}' AND EXISTS (SELECT 1 FROM #{source} WHERE #{key} IN ('#{values.join("','")}')))"
             end
             <<~SQL
-              (lower(trim(coalesce(#{prefix}access_scope, 'global'))) <> 'local'
-               AND NOT (lower(trim(coalesce(#{prefix}source_channel, ''))) = 'gaia'
-                        AND lower(trim(coalesce(#{prefix}access_scope, 'global'))) IN ('private', 'team'))
+              (lower(trim(coalesce(access_scope, 'global'))) <> 'local'
+               AND NOT (lower(trim(coalesce(source_channel, ''))) = 'gaia'
+                        AND lower(trim(coalesce(access_scope, 'global'))) IN ('private', 'team'))
+               AND #{shared_context_sql(adapter: adapter)}
                AND NOT EXISTS (
                  SELECT 1 FROM #{source}
                  WHERE #{key} IN ('#{Legion::Extensions::Apollo::Helpers::EntryVisibility::PRIVATE_TAGS.join("','")}')
@@ -119,6 +120,27 @@ module Legion
                     OR #{entry_identity_sql(adapter: adapter, key: key)}
                     OR #{groups.join(' OR ')}
                ))
+            SQL
+          end
+
+          # An older client may already have persisted a private marker in
+          # source_context. Reject the record before ranking, even if global.
+          def shared_context_sql(adapter:, **)
+            keys = Legion::Extensions::Apollo::Helpers::EntryVisibility::PRIVATE_CONTEXT_KEYS
+            if adapter == :postgres
+              markers = keys.map { |key| %($.**."#{key}") }
+              markers.push('$.**.gaia_private ? (@ == true)', '$.**.incognito ? (@ == true)')
+              tests = markers.map { |path| "jsonb_path_exists(source_context, '#{path}')" }
+              return "(source_context IS NULL OR NOT (#{tests.join(' OR ')}))"
+            end
+
+            <<~SQL
+              (source_context IS NULL OR
+               (json_valid(source_context) AND NOT EXISTS (
+                 SELECT 1 FROM json_tree(source_context) context_node
+                 WHERE context_node.key IN ('#{keys.join("','")}')
+                    OR (context_node.key IN ('gaia_private', 'incognito') AND context_node.type = 'true')
+               )))
             SQL
           end
 
@@ -133,23 +155,18 @@ module Legion
             SQL
           end
 
-          def entry_access_scope_sql(qualified: false, global_only: false, **)
-            prefix = qualified ? 'e.' : ''
-            return "#{prefix}access_scope = 'global'" if global_only
+          def entry_access_scope(requesting_principal_id:, **)
+            return { access_scope: 'global' } if requesting_principal_id.zero?
 
-            <<~SQL
-              (#{prefix}access_scope = 'global'
-               OR (#{prefix}access_scope = 'private'
-                   AND (#{prefix}identity_principal_id = :requesting_principal_id
-                        OR #{prefix}identity_id IN (SELECT id FROM identities WHERE principal_id = :requesting_principal_id)))
-               OR (#{prefix}access_scope = 'team'
-                   AND EXISTS (
-                     SELECT 1 FROM identity_group_memberships igm1
-                     JOIN identity_group_memberships igm2 ON igm1.group_id = igm2.group_id
-                     WHERE igm1.principal_id = :requesting_principal_id
-                       AND igm2.principal_id = #{prefix}identity_principal_id
-                   )))
-            SQL
+            identities = Legion::Data::Model::Identity::Identity.where(principal_id: requesting_principal_id, active: true).select(:id)
+            current = Legion::Data::Model::Identity::GroupMembership.where(status: 'active')
+                                                                    .where(Sequel.|({ expires_at: nil }, Sequel[:expires_at] > Sequel::CURRENT_TIMESTAMP))
+            groups = current.where(principal_id: requesting_principal_id).select(:group_id)
+            teammates = current.where(group_id: groups).select(:principal_id)
+            Sequel.|({ access_scope: 'global' },
+                     { access_scope: 'private', identity_principal_id: requesting_principal_id },
+                     { access_scope: 'private', identity_principal_id: nil, identity_id: identities },
+                     { access_scope: 'team', identity_principal_id: teammates })
           end
         end
       end

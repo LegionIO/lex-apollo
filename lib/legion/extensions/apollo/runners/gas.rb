@@ -1,11 +1,11 @@
 # frozen_string_literal: true
 
+require 'legion/data'
 require 'legion/llm/inference'
 require 'legion/llm/inference/steps/classification'
 require 'legion/logging/helper'
 require 'legion/settings/helper'
 require 'legion/json'
-require 'legion/extensions/apollo/helpers/data_models'
 require 'legion/extensions/apollo/helpers/entry_visibility'
 require 'legion/extensions/apollo/runners/entity_extractor'
 require 'legion/extensions/apollo/runners/knowledge'
@@ -16,9 +16,7 @@ module Legion
       module Runners
         module Gas
           include Legion::Logging::Helper
-          include Legion::JSON::Helper
           include Legion::Settings::Helper
-          include Legion::Extensions::Apollo::Helpers::DataModels
           include Legion::Extensions::Apollo::Helpers::EntryVisibility
 
           RELATION_TYPES = %w[
@@ -33,8 +31,7 @@ module Legion
               log.debug('GAS process skipped reason=no_content')
               return { success: true, phases_completed: 0, reason: 'no content' }
             end
-            policy = Legion::Extensions::Apollo.policy(section: :gas, configured: settings)
-            return { success: true, phases_completed: 0, reason: 'disabled' } unless policy[:enabled] == true
+            return { success: true, phases_completed: 0, reason: 'disabled' } unless settings[:gas][:enabled] == true
             return { success: true, phases_completed: 0, reason: 'unsafe_audit_event' } unless gas_persistable_event?(event: audit_event)
             return { success: true, phases_completed: 0, reason: 'llm_unavailable' } unless Legion::LLM.started?
 
@@ -197,13 +194,10 @@ module Legion
           def gas_deposit_relations(relations:, source_ids:)
             counts = { relations: 0, relations_failed: 0, relations_skipped: 0 }
             return counts if relations.empty?
-            unless !data_model_entry.nil? &&
-                   !data_model_relation.nil?
+            unless defined?(Legion::Data::Model::Apollo::Entry) && defined?(Legion::Data::Model::Apollo::Relation)
               return counts.merge(relations_failed: relations.size)
             end
 
-            entry_model = data_model_entry
-            relation_model = data_model_relation
             seen = {}
             relations.each do |relation|
               type = relation[:relation_type].to_s
@@ -213,8 +207,8 @@ module Legion
                 next
               end
               ids = source_ids[relation[:from_content]]
-              source = entry_model[ids.first] if ids&.one?
-              target = entry_model[relation[:to_id]] if relation[:to_id]
+              source = Legion::Data::Model::Apollo::Entry.where(entry_visibility).with_pk(ids.first) if ids&.one?
+              target = Legion::Data::Model::Apollo::Entry.where(entry_visibility).with_pk(relation[:to_id]) if relation[:to_id]
               unless source && target
                 counts[:relations_failed] += 1
                 next
@@ -226,8 +220,8 @@ module Legion
                 next
               end
               seen[key] = true
-              relation_model.create(from_entry_id: source.id, to_entry_id: target.id, relation_type: type,
-                                    weight: weight, source_agent: 'gas_pipeline')
+              Legion::Data::Model::Apollo::Relation.create(from_entry_id: source.id, to_entry_id: target.id, relation_type: type,
+                                                           weight: weight, source_agent: 'gas_pipeline')
               counts[:relations] += 1
             rescue IOError, SystemCallError, Sequel::Error => e
               counts[:relations_failed] += 1
@@ -266,15 +260,14 @@ module Legion
           end
 
           def gas_classify_relation(fact, entry)
-            fb_conf = settings[:gas][:fallback_confidence]
             if Legion::LLM.started?
               gas_llm_classify_relation(fact, entry)
             else
-              { from_content: fact[:content], to_id: entry[:id], relation_type: 'similar_to', confidence: fb_conf }
+              gas_fallback_relation(fact, entry)
             end
           end
 
-          def gas_llm_classify_relation(fact, entry) # rubocop:disable Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
+          def gas_llm_classify_relation(fact, entry)
             prompt = <<~PROMPT
               Classify the relationship between these two knowledge entries.
               Valid types: #{RELATION_TYPES.join(', ')}
@@ -308,18 +301,18 @@ module Legion
             )
 
             rels = if result.is_a?(Hash) && result[:data].is_a?(Hash)
-                     result[:data][:relations] || result.dig(:data, 'relations') || []
+                     result[:data][:relations] || []
                    else
-                     content = result.respond_to?(:message) ? result.message[:content] : result.to_s
-                     parsed = json_parse(content)
-                     parsed.is_a?(Hash) ? (parsed[:relations] || parsed['relations'] || []) : []
+                     content = result.message[:content]
+                     parsed = Legion::JSON.load(content)
+                     parsed.is_a?(Hash) ? (parsed[:relations] || []) : []
                    end
-            best = rels.max_by { |r| r[:confidence] || r['confidence'] || 0 }
+            best = rels.max_by { |r| r[:confidence] || 0 }
 
             return gas_fallback_relation(fact, entry) unless best
 
-            conf = best[:confidence] || best['confidence'] || 0
-            rtype = best[:relation_type] || best['relation_type']
+            conf = best[:confidence] || 0
+            rtype = best[:relation_type]
             return gas_fallback_relation(fact, entry) if conf < settings[:gas][:relate_confidence_gate] || !RELATION_TYPES.include?(rtype)
 
             { from_content: fact[:content], to_id: entry[:id], relation_type: rtype, confidence: conf }
@@ -366,25 +359,25 @@ module Legion
             )
 
             items = if result.is_a?(Hash) && result[:data].is_a?(Hash)
-                      result[:data][:synthesis] || result.dig(:data, 'synthesis') || []
+                      result[:data][:synthesis] || []
                     else
-                      content = result.respond_to?(:message) ? result.message[:content] : result.to_s
-                      parsed = json_parse(content)
-                      parsed.is_a?(Hash) ? (parsed[:synthesis] || parsed['synthesis'] || []) : []
+                      content = result.message[:content]
+                      parsed = Legion::JSON.load(content)
+                      parsed.is_a?(Hash) ? (parsed[:synthesis] || []) : []
                     end
 
             items.map { |item| gas_build_synthesis_entry(item, facts) }
           end
 
           def gas_build_synthesis_entry(item, facts)
-            source_indices = item[:source_indices] || item['source_indices'] || []
+            source_indices = item[:source_indices] || []
             source_confs = source_indices.filter_map { |i| facts[i]&.dig(:confidence) }
             fb = settings[:gas][:fallback_confidence]
             geo_mean = source_confs.empty? ? fb : gas_geometric_mean(source_confs)
 
             {
-              content:        item[:content] || item['content'],
-              content_type:   (item[:content_type] || item['content_type'] || 'inference').to_sym,
+              content:        item[:content],
+              content_type:   (item[:content_type] || 'inference').to_sym,
               status:         :candidate,
               confidence:     [geo_mean, settings[:gas][:synthesis_confidence_cap]].min,
               source_indices: source_indices
@@ -429,16 +422,16 @@ module Legion
             )
 
             facts_array = if result.is_a?(Hash) && result[:data].is_a?(Hash)
-                            result[:data][:facts] || result.dig(:data, 'facts') || []
+                            result[:data][:facts] || []
                           else
-                            content = result.respond_to?(:message) ? result.message[:content] : result.to_s
-                            parsed = json_parse(content)
-                            parsed.is_a?(Hash) ? (parsed[:facts] || parsed['facts'] || []) : Array(parsed)
+                            content = result.message[:content]
+                            parsed = Legion::JSON.load(content)
+                            parsed.is_a?(Hash) ? (parsed[:facts] || []) : Array(parsed)
                           end
             facts_array.map do |f|
               {
-                content:      f[:content] || f['content'],
-                content_type: (f[:content_type] || f['content_type'] || 'fact').to_sym
+                content:      f[:content],
+                content_type: (f[:content_type] || 'fact').to_sym
               }
             end
           end

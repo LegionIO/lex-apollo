@@ -71,45 +71,14 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Request do
     end
   end
 
+  it 'propagates programming failures in transport publication' do
+    allow(described_class).to receive(:transport_session_open?).and_return(true)
+    allow(Legion::Extensions::Apollo::Transport::Messages::Query).to receive(:new).and_raise(NoMethodError, 'fixture')
+    expect { described_class.query(text: 'query') }.to raise_error(NoMethodError, 'fixture')
+  end
+
   describe '.query' do
-    context 'when local service is available' do
-      let(:db) { Sequel.sqlite }
-
-      before do
-        db.create_table(:apollo_entries) do
-          primary_key :id
-          %i[content content_type source_agent source_channel tags knowledge_domain status access_scope embedding embedding_space_id
-             embedding_provenance].each do |column|
-            String column
-          end
-          Integer :identity_principal_id
-          Integer :identity_id
-          Integer :embedding_dimensions
-          Integer :access_count, default: 0
-          Float :confidence
-          DateTime :created_at
-          DateTime :updated_at
-        end
-        db.create_table(:apollo_access_log) do
-          primary_key :id
-          Integer :entry_id
-          String :agent_id
-          String :action
-        end
-        db.create_table(:identities) do
-          primary_key :id
-          Integer :principal_id
-        end
-        db.create_table(:identity_group_memberships) do
-          Integer :principal_id
-          Integer :group_id
-        end
-        stub_const('Legion::Data::Model::Apollo::Entry', Class.new(Sequel::Model(db[:apollo_entries])))
-        stub_const('Legion::Data::Model::Apollo::AccessLog', Class.new(Sequel::Model(db[:apollo_access_log])))
-      end
-
-      after { db.disconnect }
-
+    context 'when local service is available', :apollo_database do
       it 'applies query and retrieval filters to actual local rows and records the query reader' do
         embedding = ApolloSpecEmbedding.result
         base = {
@@ -119,10 +88,10 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Request do
           embedding_space_id: embedding[:embedding_provenance][:space_id], embedding_dimensions: 2,
           embedding_provenance: Legion::JSON.dump(embedding[:embedding_provenance])
         }
-        eligible = db[:apollo_entries].insert(base)
+        eligible = Legion::Data::Model::Apollo::Entry.insert(base)
         [{ identity_principal_id: 42 }, { knowledge_domain: 'other' }, { source_agent: 'other' },
          { tags: '["vault"]' }, { status: 'confirmed' }, { confidence: 0.1 }].each do |excluded|
-          db[:apollo_entries].insert(base.merge(excluded))
+          Legion::Data::Model::Apollo::Entry.insert(base.merge(excluded))
         end
         filters = { status: ['candidate'], domain: 'security', requesting_principal_id: 41,
                     tags: %w[vault ruby], tag_match: :all, exclude_source_agents: ['other'], min_confidence: 0.7 }
@@ -133,7 +102,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Request do
         expect(retrieval).to include(success: true)
         expect(query[:entries].map { |entry| entry[:id] }).to eq([eligible])
         expect(retrieval[:entries].map { |entry| entry[:id] }).to eq([eligible])
-        expect(db[:apollo_access_log].select(:entry_id, :agent_id, :action).all).to eq(
+        expect(Legion::Data::Model::Apollo::AccessLog.select(:entry_id, :agent_id, :action).all.map(&:values)).to eq(
           [{ entry_id: eligible, agent_id: 'reader', action: 'query' }]
         )
       end
@@ -144,7 +113,6 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Request do
         script = <<~'RUBY'
           require 'rspec'
           require 'spec_helper'
-          require 'json'
           Legion::Transport::Connection.setup
           channel = Legion::Transport::Connection.session.create_channel
           exchange = Legion::Extensions::Apollo::Transport::Exchanges::Apollo.new('legion.apollo', channel: channel)
@@ -180,17 +148,17 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Request do
             end
           end
           results = [
-            request.query(text: 'remote query', **metadata),
+            request.query(text: 'remote query', routing_key: 'other.route', exchange: 'other.exchange', **metadata),
             request.retrieve(text: 'remote retrieval', **metadata),
             request.traverse(entry_id: 'entry-1', depth: 3, relation_types: ['supports'],
                              agent_id: 'reader', requesting_principal_id: 41, reply_to: 'request-replies', correlation_id: 'graph-correlation'),
-            request.ingest(content: 'remote fact', content_type: 'fact', **provenance),
+            request.ingest(content: 'remote fact', content_type: 'fact', routing_key: 'other.route', exchange: 'other.exchange', **provenance),
             request.ingest(content: 'sender-owned fact', content_type: 'fact'),
             request.ingest(content: 'anonymous fact', content_type: 'fact',
                            identity_principal_id: nil, identity_id: nil, identity_canonical_name: nil)
           ]
           Legion::Transport::Connection.shutdown
-          puts "APOLLO_RESULT=#{JSON.generate(results: results, queries: queries, ingests: ingests)}"
+          puts "APOLLO_RESULT=#{Legion::JSON.dump({ results: results, queries: queries, ingests: ingests })}"
         RUBY
         stdout, stderr, status = Open3.capture3(
           { 'LEGION_MODE' => 'lite' }, RbConfig.ruby, '-Ilib', '-Ispec', '-e', script,

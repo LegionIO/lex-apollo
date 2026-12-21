@@ -33,7 +33,6 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Writeback do
       require 'legion/settings'
       Legion::Settings.load
       require 'legion/extensions/apollo'
-      Legion::Settings.loader.settings[:extensions] = { apollo: Legion::Extensions::Apollo.default_settings }
       Legion::Transport::Connection.setup
       channel = Legion::Transport::Connection.session.create_channel
       queue = Legion::Transport::CONNECTOR::Queue.new(channel, 'apollo-vectorized-writeback')

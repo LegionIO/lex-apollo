@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'open3'
+require 'rbconfig'
 require 'legion/extensions/apollo/runners/gas'
 
 RSpec.describe Legion::Extensions::Apollo::Runners::Gas do
@@ -37,10 +39,16 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Gas do
     expect(described_class.process(**audit_event)).to include(success: true, phases_completed: 0, reason: 'disabled')
   end
 
-  it 'stays disabled before extension defaults are installed' do
-    allow(described_class).to receive(:settings).and_return({})
-    expect(Legion::LLM).not_to receive(:started?)
-    expect(described_class.process(**audit_event)).to include(success: true, phases_completed: 0, reason: 'disabled')
+  it 'stays disabled in a standalone process before host discovery' do
+    script = <<~'RUBY'
+      require 'legion/extensions/apollo/runners/gas'
+      Legion::LLM.define_singleton_method(:started?) { raise 'unexpected provider access' }
+      result = Legion::Extensions::Apollo::Runners::Gas.process(**Legion::JSON.load($stdin.read))
+      puts "APOLLO_RESULT=#{Legion::JSON.dump(result)}"
+    RUBY
+    stdout, stderr, status = Open3.capture3(RbConfig.ruby, '-Ilib', '-e', script, stdin_data: Legion::JSON.dump(audit_event))
+    expect(status).to be_success, stderr
+    expect(ApolloSpecOutput.parse(stdout)).to include(success: true, phases_completed: 0, reason: 'disabled')
   end
 
   it 'rejects audit events without explicit private ownership and sanitized content' do

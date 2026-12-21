@@ -1,12 +1,12 @@
 # frozen_string_literal: true
 
+require 'legion/data'
 require 'digest'
 require 'legion/logging/helper'
 require 'legion/settings/helper'
 require 'legion/extensions/apollo/runners/entity_extractor'
 require 'legion/extensions/apollo/runners/knowledge'
 require 'legion/extensions/apollo/transport/messages/ingest'
-require 'legion/extensions/apollo/helpers/data_models'
 
 module Legion
   module Extensions
@@ -15,13 +15,12 @@ module Legion
         module EntityWatchdog
           include Legion::Logging::Helper
           include Legion::Settings::Helper
-          extend Legion::Extensions::Apollo::Helpers::DataModels
           extend self
 
           def scan_and_ingest(**)
             return { success: true, ingested: 0, reason: :disabled } unless settings[:entity_watchdog][:enabled] == true
 
-            return { success: false, error: 'task_log_not_available', ingested: 0 } if data_model_task_log.nil?
+            return { success: false, error: 'task_log_not_available', ingested: 0 } unless defined?(Legion::Data::Model::TaskLog)
 
             task_logs = entity_watchdog_recent_task_logs
             return { success: true, ingested: 0, reason: :no_logs } if task_logs.empty?
@@ -48,7 +47,7 @@ module Legion
 
             log.info("EntityWatchdog ingested=#{ingested} logs_scanned=#{task_logs.size} failed=#{failed}")
             { success: failed.zero?, ingested: ingested, logs_scanned: task_logs.size, failed: failed }
-          rescue StandardError => e
+          rescue IOError, SystemCallError, Sequel::Error, Legion::LLM::LLMError, Legion::Transport::PublishRejected => e
             handle_exception(e, level: :error, operation: 'apollo.entity_watchdog.scan_and_ingest')
             { success: false, error: e.message, ingested: ingested || 0 }
           end
@@ -90,7 +89,7 @@ module Legion
             identity[:principal_id] = principal_id if principal_id.is_a?(Integer) && principal_id.positive?
             identity[:identity_id] = identity_id if identity_id.is_a?(Integer) && identity_id.positive?
             identity
-          rescue StandardError => e
+          rescue IOError, SystemCallError, Sequel::Error, Legion::LLM::LLMError, Legion::Transport::PublishRejected => e
             handle_exception(e, level: :warn, operation: 'apollo.entity_watchdog.process_identity')
             {}
           end
@@ -110,7 +109,7 @@ module Legion
               ingested += 1
             end
             { success: true, ingested: ingested }
-          rescue StandardError => e
+          rescue IOError, SystemCallError, Sequel::Error, Legion::LLM::LLMError, Legion::Transport::PublishRejected => e
             handle_exception(e, level: :error, operation: 'apollo.entity_watchdog.ingest_text')
             { success: false, ingested: ingested, error: e.message }
           end
@@ -121,7 +120,7 @@ module Legion
               min_confidence: settings[:entity_watchdog][:exists_min_confidence],
               tags: [entity[:type].to_s], requesting_principal_id: task_log[:identity_principal_id] || 0
             )
-            raise "Apollo entity lookup failed: #{result[:error]}" unless result[:success]
+            raise IOError, "Apollo entity lookup failed: #{result[:error]}" unless result[:success]
 
             closest = result[:entries].first
             return false unless closest

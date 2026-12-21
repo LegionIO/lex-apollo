@@ -89,7 +89,7 @@ RSpec.describe Legion::Extensions::Apollo::Helpers::Writeback do
 
   describe 'writeback payload preparation' do
     it 'applies partial writeback budgets to content and normalized tags' do
-      settings[:writeback] = { max_content_length: 60, min_tag_length: 5, max_tags: 1 }
+      settings[:writeback].merge!(max_content_length: 60, min_tag_length: 5, max_tags: 1)
       payload = described_class.send(:writeback_build_payload, request: base_request, response: base_response)
       expect(payload[:tags]).to eq(['rabbitmq'])
       expect(payload[:content].length).to eq(60)
@@ -129,7 +129,7 @@ RSpec.describe Legion::Extensions::Apollo::Helpers::Writeback do
     end
   end
 
-  describe '.evaluate_and_route' do
+  describe '.evaluate_and_route', :apollo_database do
     let(:response) { double('Response', message: { content: 'research findings ' * 10 }, model: 'producer-model', tool_calls: [{ name: 'read_file' }]) }
     let(:provenance) do
       { space_id: 'a' * 64, provider: 'embed-provider', model: 'embed-model', instance: 'local', model_revision: nil,
@@ -171,6 +171,29 @@ RSpec.describe Legion::Extensions::Apollo::Helpers::Writeback do
         expect(described_class.evaluate_and_route(request: base_request, response: response, enrichments: { context: protected_input }))
           .to include(skipped: true, reason: :private_gaia_state)
       end
+    end
+
+    it 'uses the canonical user message, model and provider from a real inference response' do
+      request = Legion::LLM::Inference::Request.build(messages: [{ role: :user, content: 'Ruby transport replication' }])
+      response = Legion::LLM::Inference::Response.build(
+        request_id: request.id, conversation_id: 'fixture',
+        message: { role: :assistant, content: 'Research findings ' * 8, model: 'producer', provider: 'fixture' },
+        tools: [{ name: 'read_file' }]
+      )
+      expect(described_class).to receive(:writeback_route_payload).with(
+        payload: hash_including(tags: %w[ruby transport replication], source_agent: 'producer', source_model: 'producer', source_provider: 'fixture')
+      ).and_return(success: true)
+
+      expect(described_class.evaluate_and_route(request: request, response: response)).to eq(success: true)
+    end
+
+    it 'rejects private state inside canonical user messages before deriving tags or generating vectors' do
+      request = Legion::LLM::Inference::Request.build(
+        messages: [{ role: :user, content: 'private query', metadata: { matches: [{ gaia_private: true }] } }]
+      )
+      expect(described_class).not_to receive(:writeback_build_payload)
+      expect(Legion::LLM::Call::Embeddings).not_to receive(:generate)
+      expect(described_class.evaluate_and_route(request: request, response: response)).to include(skipped: true, reason: :private_gaia_state)
     end
 
     it 'passes real generated vectors and original context to ingestion' do

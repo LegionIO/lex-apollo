@@ -89,6 +89,16 @@ module Legion
 
       class Subscription
         include Legion::Extensions::Helpers::Lex
+
+        def self.check_subtask(value)
+          @check_subtask = value
+        end
+
+        def self.use_runner(value)
+          @use_runner = value
+        end
+
+        def enabled? = true
       end
     end
   end
@@ -96,9 +106,24 @@ end
 
 require 'legion/extensions/apollo'
 
-Legion::Settings[:extensions][:apollo] = Legion::Extensions::Apollo.default_settings
-
 RSpec.configure do |config|
+  config.before(:suite) { require 'fixtures/apollo_database' }
+  config.after(:suite) { Legion::Data::Connection.sequel.disconnect }
+
+  config.before do |example|
+    next if example.metadata[:apollo_database]
+
+    hide_const('Legion::Data::Model::Apollo')
+    hide_const('Legion::Data::Model::TaskLog')
+  end
+
+  config.around(:each, :apollo_database) do |example|
+    database = Legion::Data::Connection.sequel
+    database.transaction(rollback: :always, auto_savepoint: true) { example.run }
+  ensure
+    database.loggers.clear
+  end
+
   config.example_status_persistence_file_path = '.rspec_status'
   config.disable_monkey_patching!
   config.expect_with(:rspec) { |c| c.syntax = :expect }

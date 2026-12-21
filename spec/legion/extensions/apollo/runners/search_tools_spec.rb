@@ -4,6 +4,11 @@ require 'spec_helper'
 require 'json_schemer'
 
 RSpec.describe 'Apollo search tool contracts' do
+  it 'keeps direct vector comparisons off the public tool surface' do
+    definition = Legion::Extensions::Apollo::Runners::Search.definition_for(:semantic_search)
+    expect(definition).to include(mcp_exposed: false, remote_invocable: false)
+  end
+
   invalid_limits = ['2', 0, -1, 1.5, nil, true].freeze
   valid_limits = [2, 2.0].freeze
   [
@@ -44,12 +49,7 @@ RSpec.describe 'Apollo search tool contracts' do
           end
         end
 
-        it 'delivers integer-valued limits and typed filters to semantic search' do
-          entry = double('entry', db: :test)
-          [runner, Legion::Extensions::Apollo::Runners::Knowledge].uniq.each do |mod|
-            allow(mod).to receive(:data_model_entry).and_return(entry)
-          end
-          allow(Legion::Extensions::Apollo::Runners::Knowledge).to receive(:data_model_access_log).and_return(:available)
+        it 'delivers integer-valued limits and typed filters to semantic search', :apollo_database do
           allow(Legion::Extensions::Apollo::Runners::Embedding).to receive(:generate).and_return(vector: [1.0], provenance: {})
           filters = { min_confidence: 0.6, tags: ['timer'], tag_match: 'all' }
           expected = filters.merge(limit: an_instance_of(Integer).and(eq(2)))

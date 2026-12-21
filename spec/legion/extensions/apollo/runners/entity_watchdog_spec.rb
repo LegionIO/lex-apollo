@@ -6,8 +6,8 @@ require 'stringio'
 require 'logger'
 require 'legion/extensions/apollo/runners/entity_watchdog'
 
-RSpec.describe Legion::Extensions::Apollo::Runners::EntityWatchdog do
-  let(:db) { Sequel.sqlite }
+RSpec.describe Legion::Extensions::Apollo::Runners::EntityWatchdog, :apollo_database do
+  let(:db) { Legion::Data::Model::TaskLog.db }
   let(:published) { [] }
 
   before do
@@ -16,16 +16,6 @@ RSpec.describe Legion::Extensions::Apollo::Runners::EntityWatchdog do
         entity_watchdog: Legion::Extensions::Apollo.default_settings[:entity_watchdog].merge(enabled: true)
       )
     )
-    db.create_table(:task_logs) do
-      primary_key :id
-      String :entry
-      String :access_scope, default: 'global'
-      Integer :identity_principal_id
-      Integer :identity_id
-      DateTime :created_at
-    end
-    stub_const('Legion::Data::Model::TaskLog', Class.new(Sequel::Model(db[:task_logs])))
-
     messages = published
     message_class = Class.new do
       define_singleton_method(:published) { messages }
@@ -40,7 +30,6 @@ RSpec.describe Legion::Extensions::Apollo::Runners::EntityWatchdog do
   end
 
   after do
-    db.disconnect
     described_class.remove_instance_variable(:@entity_watchdog_processed_hashes) if
       described_class.instance_variable_defined?(:@entity_watchdog_processed_hashes)
   end

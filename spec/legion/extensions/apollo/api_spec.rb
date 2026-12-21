@@ -3,7 +3,6 @@
 require 'sinatra/base'
 require 'open3'
 require 'rbconfig'
-require 'json'
 
 require 'spec_helper'
 require 'legion/extensions/apollo/api'
@@ -111,7 +110,6 @@ RSpec.describe Legion::Extensions::Apollo::Api do
         require 'sinatra/base'
         require 'rack/mock'
         require 'spec_helper'
-        require 'json'
         require 'legion/extensions/apollo/api'
         module Legion
           module LLM
@@ -124,74 +122,15 @@ RSpec.describe Legion::Extensions::Apollo::Api do
             end
           end
         end
-        db = Sequel.sqlite
-        db.create_table(:apollo_entries) do
-          primary_key :id
-          %i[content content_type source_agent source_provider source_channel source_context tags status
-             knowledge_domain submitted_by submitted_from content_hash access_scope identity_canonical_name embedding
-             embedding_space_id embedding_provenance].each do |column|
-            String column
-          end
-          Float :confidence
-          Integer :identity_principal_id
-          Integer :identity_id
-          Integer :embedding_dimensions
-          DateTime :created_at
-          DateTime :updated_at
-        end
-        db.create_table(:apollo_expertise) do
-          primary_key :id
-          String :agent_id
-          String :domain
-          Float :proficiency
-          Integer :entry_count
-          DateTime :last_active_at
-        end
-        db.create_table(:apollo_access_log) do
-          primary_key :id
-          Integer :entry_id
-          String :agent_id
-          String :action
-        end
-        db.create_table(:identity_principals) do
-          primary_key :id
-          String :canonical_name
-          String :kind
-          TrueClass :active
-        end
-        db.create_table(:identity_providers) do
-          primary_key :id
-          String :name
-        end
-        db.create_table(:identities) do
-          primary_key :id
-          Integer :principal_id
-          Integer :provider_id
-          String :provider_identity_key
-          TrueClass :active
-        end
-        db.create_table(:identity_group_memberships) do
-          Integer :principal_id
-          Integer :group_id
-        end
-        Legion::Data.const_set(:Model, Module.new) unless defined?(Legion::Data::Model)
-        Legion::Data::Model.const_set(:Apollo, Module.new)
-        { Entry: :apollo_entries, Expertise: :apollo_expertise, AccessLog: :apollo_access_log }.each do |name, table|
-          Legion::Data::Model::Apollo.const_set(name, Class.new(Sequel::Model(db[table])))
-        end
-        Legion::Data::Model.const_set(:Identity, Module.new)
-        { Principal: :identity_principals, Provider: :identity_providers, Identity: :identities }.each do |name, table|
-          Legion::Data::Model::Identity.const_set(name, Class.new(Sequel::Model(db[table])))
-        end
-        Legion::Data.define_singleton_method(:connection) { db }
+        require 'fixtures/apollo_database'
         Legion.const_set(:Identity, Module.new) unless defined?(Legion::Identity)
         Legion::Identity.const_set(:Process, Module.new)
         Legion::Identity::Process.define_singleton_method(:db_principal_id) { 999 }
         Legion::Identity::Process.define_singleton_method(:db_identity_id) { 998 }
         Legion::Identity::Process.define_singleton_method(:canonical_name) { 'service-node' }
-        db[:identity_principals].insert(id: 42, canonical_name: 'alice', kind: 'human', active: true)
-        db[:identity_providers].insert(id: 3, name: 'jwt')
-        db[:identities].insert(id: 7, principal_id: 42, provider_id: 3, provider_identity_key: '900', active: true)
+        Legion::Data::Model::Identity::Principal.insert(id: 42, canonical_name: 'alice', kind: 'human', active: true)
+        Legion::Data::Model::Identity::Provider.insert(id: 3, name: 'jwt')
+        Legion::Data::Model::Identity::Identity.insert(id: 7, principal_id: 42, provider_id: 3, provider_identity_key: '900', active: true)
         base = { content_type: 'fact', status: 'confirmed', confidence: 0.8, access_scope: 'global',
                  source_agent: 'human', knowledge_domain: 'engineering', source_context: '{}', created_at: Time.now }
         [
@@ -203,12 +142,12 @@ RSpec.describe Legion::Extensions::Apollo::Api do
           { id: 6, content: 'excluded producer', source_agent: 'blocked-agent' },
           { id: 7, content: 'unconfirmed evidence', status: 'candidate' },
           { id: 8, content: 'other domain', knowledge_domain: 'other' }
-        ].each { |row| db[:apollo_entries].insert(base.merge(row)) }
-        input = ::JSON.parse($stdin.read, symbolize_names: true)
-        Legion::Settings[:extensions][:apollo][:query] = input[:query_settings] if input[:query_settings]
+        ].each { |row| Legion::Data::Model::Apollo::Entry.insert(base.merge(row)) }
+        input = Legion::JSON.load($stdin.read)
+        Legion::Settings[:extensions][:apollo][:query].merge!(input[:query_settings]) if input[:query_settings]
         request_type = Struct.new(:canonical_name, :kind, :principal_id, :source, keyword_init: true)
         http = Rack::MockRequest.new(Legion::Extensions::Apollo::Api)
-        before = db[:apollo_entries].order(:id).all
+        before = Legion::Data::Model::Apollo::Entry.order(:id).all.map(&:values)
         responses = input[:requests].map do |options|
           env = { 'CONTENT_TYPE' => 'application/json' }
           if options[:identity]
@@ -216,14 +155,14 @@ RSpec.describe Legion::Extensions::Apollo::Api do
             env['legion.principal'] = request_type.new(canonical_name: canonical, kind: :human, principal_id: '900', source: :jwt)
             env['legion.auth'] = { sub: '900' } unless options[:identity] == 'system'
           end
-          env[:input] = ::JSON.generate(options[:body]) if options.key?(:body)
+          env[:input] = Legion::JSON.dump(options[:body]) if options.key?(:body)
           env[:input] = options[:raw_body] if options.key?(:raw_body)
           response = http.post(options[:path], env)
-          { status: response.status, body: ::JSON.parse(response.body) }
+          { status: response.status, body: Legion::JSON.load(response.body) }
         end
-        state = { responses: responses, before: before, entries: db[:apollo_entries].order(:id).all,
-                  expertise: db[:apollo_expertise].count, access_logs: db[:apollo_access_log].count }
-        puts "APOLLO_RESULT=#{::JSON.generate(state)}"
+        state = { responses: responses, before: before, entries: Legion::Data::Model::Apollo::Entry.order(:id).all.map(&:values),
+                  expertise: Legion::Data::Model::Apollo::Expertise.count, access_logs: Legion::Data::Model::Apollo::AccessLog.count }
+        puts "APOLLO_RESULT=#{Legion::JSON.dump(state)}"
       RUBY
     end
     let(:forged_identity) do
@@ -312,7 +251,7 @@ RSpec.describe Legion::Extensions::Apollo::Api do
       expect(response[:status]).to eq(201)
       expect(entry).to include(provenance.except(:context).merge(identity_principal_id: 42, identity_id: 7,
                                                                  identity_canonical_name: 'alice'))
-      expect(JSON.parse(entry[:source_context], symbolize_names: true)).to include(citation: 'page 4')
+      expect(Legion::JSON.load(entry[:source_context])).to include(citation: 'page 4')
       expect(state).to include(expertise: 1, access_logs: 1)
     end
 
@@ -348,7 +287,7 @@ RSpec.describe Legion::Extensions::Apollo::Api do
       expect(state[:responses].map { |response| response[:status] }).to eq([200, 400, 400])
       entry = state[:entries].find { |row| row[:id] == 2 }
       expect(entry[:status]).to eq('archived')
-      expect(JSON.parse(entry[:source_context], symbolize_names: true)).to include(deprecation_reason: 'deprecated via API')
+      expect(Legion::JSON.load(entry[:source_context])).to include(deprecation_reason: 'deprecated via API')
       expect(state[:responses][1][:body]).to have_key(:error)
       expect(state[:responses][2][:body]).to have_key(:error)
     end

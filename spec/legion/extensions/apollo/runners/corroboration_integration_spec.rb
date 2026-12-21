@@ -3,7 +3,6 @@
 require 'spec_helper'
 require 'open3'
 require 'rbconfig'
-require 'json'
 
 RSpec.describe 'Apollo corroboration persistence' do
   let(:candidate) do
@@ -20,65 +19,24 @@ RSpec.describe 'Apollo corroboration persistence' do
       require 'sequel'
       require 'rspec'
       require 'spec_helper'
-      require 'json'
-      db = Sequel.sqlite
-      db.create_table(:apollo_entries) do
-        primary_key :id
-        String :status
-        String :content_type
-        String :knowledge_domain
-        String :access_scope
-        Integer :identity_principal_id
-        Integer :identity_id
-        String :source_provider
-        String :source_channel
-        String :tags
-        String :embedding
-        String :embedding_space_id
-        Integer :embedding_dimensions
-        String :embedding_provenance
-        Float :confidence
-        String :source_context
-        DateTime :confirmed_at
-        DateTime :updated_at
-      end
-      db.create_table(:apollo_relations) do
-        primary_key :id
-        Integer :from_entry_id
-        Integer :to_entry_id
-        String :relation_type
-        String :source_agent
-        Float :weight
-      end
-      db.create_table(:identities) do
-        Integer :id
-        Integer :principal_id
-      end
-      db.create_table(:identity_group_memberships) do
-        Integer :principal_id
-        Integer :group_id
-      end
-      Legion::Data.const_set(:Model, Module.new) unless defined?(Legion::Data::Model)
-      Legion::Data::Model.const_set(:Apollo, Module.new)
-      Legion::Data::Model::Apollo.const_set(:Entry, Class.new(Sequel::Model(db[:apollo_entries])))
-      Legion::Data::Model::Apollo.const_set(:Relation, Class.new(Sequel::Model(db[:apollo_relations])))
-      input = ::JSON.parse($stdin.read, symbolize_names: true)
+      require 'fixtures/apollo_database'
+      input = Legion::JSON.load($stdin.read)
       input[:entries].each do |entry|
         embedding = ApolloSpecEmbedding.result(**entry.delete(:embedding_profile).to_h)
-        db[:apollo_entries].insert(entry.merge(
-          embedding: ::JSON.generate(embedding[:vector]), embedding_dimensions: embedding[:dimensions],
+        Legion::Data::Model::Apollo::Entry.insert(entry.merge(
+          embedding: Legion::JSON.dump(embedding[:vector]), embedding_dimensions: embedding[:dimensions],
           embedding_space_id: embedding[:embedding_provenance][:space_id],
-          embedding_provenance: ::JSON.generate(embedding[:embedding_provenance])
+          embedding_provenance: Legion::JSON.dump(embedding[:embedding_provenance])
         ))
       end
-      input[:memberships].each { |membership| db[:identity_group_memberships].insert(membership) }
-      input[:identities].each { |identity| db[:identities].insert(identity) }
-      Legion::Settings[:extensions][:apollo][:corroboration] = input[:limits] if input[:limits]
+      input[:memberships].each { |membership| Legion::Data::Model::Identity::GroupMembership.insert(membership) }
+      input[:identities].each { |identity| Legion::Data::Model::Identity::Identity.insert(identity) }
+      Legion::Settings[:extensions][:apollo][:corroboration].merge!(input[:limits]) if input[:limits]
       runner = Legion::Extensions::Apollo::Runners::Maintenance
       results = Array.new(input[:runs] || 1) { runner.check_corroboration }
-      state = { result: results.last, results: results, entries: db[:apollo_entries].order(:id).all,
-                relations: db[:apollo_relations].all }
-      puts "APOLLO_RESULT=#{::JSON.generate(state)}"
+      state = { result: results.last, results: results, entries: Legion::Data::Model::Apollo::Entry.order(:id).all.map(&:values),
+                relations: Legion::Data::Model::Apollo::Relation.all.map(&:values) }
+      puts "APOLLO_RESULT=#{Legion::JSON.dump(state)}"
     RUBY
   end
 

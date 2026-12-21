@@ -12,77 +12,16 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
   let(:runner) { described_class }
 
   before do
-    hide_const('Legion::Data::Model::Apollo') if defined?(Legion::Data::Model::Apollo)
-    allow(Legion::Data).to receive(:connection).and_return(nil)
     hide_const('Legion::Identity::Process') if defined?(Legion::Identity::Process)
     stub_const('Legion::LLM::Call::Embeddings', Module.new)
     allow(Legion::LLM::Call::Embeddings).to receive(:generate) do |task: :document, **|
       ApolloSpecEmbedding.result(task: task)
     end
-    allow(Legion::Extensions::Apollo).to receive(:settings).and_return(Legion::Extensions::Apollo.default_settings)
-    allow(runner).to receive(:settings).and_return(Legion::Extensions::Apollo.settings)
   end
 
   shared_context 'persisted knowledge' do
-    let(:database) { Sequel.sqlite }
-    let(:entry_model) { Class.new(Sequel::Model(database[:apollo_entries])) }
-
-    before do
-      database.create_table(:apollo_entries) do
-        primary_key :id
-        String :content
-        String :content_type
-        String :content_hash
-        String :status
-        String :source_agent
-        String :source_provider
-        String :source_channel
-        String :source_context
-        String :tags
-        String :knowledge_domain
-        String :submitted_by
-        String :submitted_from
-        String :access_scope
-        Integer :identity_principal_id
-        Integer :identity_id
-        String :identity_canonical_name
-        String :embedding
-        String :embedding_provenance
-        String :embedding_space_id
-        Integer :embedding_dimensions
-        Float :confidence
-        Integer :access_count, default: 0
-        DateTime :created_at, default: Sequel::CURRENT_TIMESTAMP
-        DateTime :updated_at
-      end
-      database.create_table(:apollo_expertise) do
-        primary_key :id
-        String :agent_id
-        String :domain
-        Float :proficiency
-        Integer :entry_count
-        DateTime :last_active_at
-      end
-      database.create_table(:apollo_access_logs) do
-        primary_key :id
-        Integer :entry_id
-        String :agent_id
-        String :action
-      end
-      database.create_table(:identities) do
-        primary_key :id
-        Integer :principal_id
-      end
-      database.create_table(:identity_group_memberships) do
-        Integer :principal_id
-        Integer :group_id
-      end
-      stub_const('Legion::Data::Model::Apollo::Entry', entry_model)
-      stub_const('Legion::Data::Model::Apollo::Expertise', Class.new(Sequel::Model(database[:apollo_expertise])))
-      stub_const('Legion::Data::Model::Apollo::AccessLog', Class.new(Sequel::Model(database[:apollo_access_logs])))
-    end
-
-    after { database.disconnect }
+    let(:database) { Legion::Data::Model::Apollo::Entry.db }
+    let(:entry_model) { Legion::Data::Model::Apollo::Entry }
 
     def persisted_entry(content: 'Ruby is interpreted', **attributes)
       embedding = ApolloSpecEmbedding.result
@@ -97,7 +36,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
     end
   end
 
-  describe 'GAIA state boundaries' do
+  describe 'GAIA state boundaries', :apollo_database do
     include_context 'persisted knowledge'
 
     it 'keeps graph visibility and storage helpers available on hosted and direct readers' do
@@ -144,8 +83,17 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
       expect(entry_model.count).to eq(0)
     end
 
+    it 'excludes a stored private context even when the legacy record has no reserved tags' do
+      hidden = persisted_entry(content: 'hidden', source_context: Legion::JSON.dump({ nested: [{ gaia_private: true }] }))
+      expect(Legion::LLM::Call::Embeddings).not_to receive(:generate)
+      expect(runner.handle_query(query: '')).to include(success: true, entries: [])
+      expect(runner.prepare_mesh_export(target_domain: 'general')).to include(success: true, entries: [])
+      expect(runner.handle_ingest(content: 'duplicate', content_hash: hidden.content_hash))
+        .to include(success: false, error: 'private_gaia_state')
+      expect(hidden.refresh.confidence).to eq(0.8)
+    end
+
     it 'does not browse, export, refresh or re-embed legacy GAIA rows' do
-      allow(Legion::Data).to receive(:connection).and_return(database)
       hidden = persisted_entry(content: 'legacy', tags: '["self-knowledge","bond"]', embedding: nil,
                                embedding_space_id: nil, embedding_provenance: nil)
       visible = persisted_entry(content: 'visible')
@@ -266,8 +214,6 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
     let(:host) { runner }
 
     context 'when Apollo data is not available' do
-      before { hide_const('Legion::Data::Model::Apollo') if defined?(Legion::Data::Model::Apollo) }
-
       it 'rejects private ingestion and reports missing data for public calls on both receivers' do
         expect(Legion::LLM::Call::Embeddings).not_to receive(:generate)
         [runner, Legion::Extensions::Apollo::Client.new].each do |receiver|
@@ -285,7 +231,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
       end
     end
 
-    context 'when Apollo data is available' do
+    context 'when Apollo data is available', :apollo_database do
       include_context 'persisted knowledge'
 
       it 'persists a novel candidate that can be retrieved in the generated embedding space' do
@@ -295,7 +241,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
         expect(result).to include(success: true, status: 'candidate', corroborated: false)
         retrieved = host.retrieve_relevant(query: 'Ruby', min_confidence: 0.0)
         expect(retrieved).to include(success: true, entries: [include(id: result[:entry_id], content: 'Ruby is great', tags: ['ruby'])])
-        expect(database[:apollo_access_logs].all).to contain_exactly(
+        expect(Legion::Data::Model::Apollo::AccessLog.all.map(&:values)).to contain_exactly(
           include(entry_id: result[:entry_id], agent_id: 'agent-1', action: 'ingest')
         )
       end
@@ -369,7 +315,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
           allow(entry_model).to receive(:create).and_raise(Sequel::UniqueConstraintViolation, 'duplicate hash')
           # Make the competing row visible after the pre-check but before the insert savepoint.
           allow(database).to receive(:transaction).and_wrap_original do |original, **options, &block|
-            winner_id = database[:apollo_entries].insert(winner_values) if options[:savepoint]
+            winner_id = Legion::Data::Model::Apollo::Entry.insert(winner_values) if options[:savepoint]
             original.call(**options, &block)
           end
 
@@ -397,11 +343,8 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
       end
     end
 
-    context 'when Sequel raises an error' do
+    context 'when Sequel raises an error', :apollo_database do
       before do
-        stub_const('Legion::Data::Model::Apollo::Entry', Class.new)
-        stub_const('Legion::Data::Model::Apollo::Expertise', Class.new)
-        stub_const('Legion::Data::Model::Apollo::AccessLog', Class.new)
         allow(Legion::Data::Model::Apollo::Entry).to receive(:where)
           .and_raise(Sequel::Error, 'connection lost')
       end
@@ -433,17 +376,8 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
       end
     end
 
-    context 'contradiction detection' do
+    context 'contradiction detection', :apollo_database do
       include_context 'persisted knowledge'
-
-      around do |example|
-        scanner = Legion::Extensions::Apollo::Runners::Contradictions
-        previous_queue = scanner.instance_variable_get(:@contradictions_queue)
-        scanner.instance_variable_set(:@contradictions_queue, Queue.new)
-        example.run
-      ensure
-        scanner.instance_variable_set(:@contradictions_queue, previous_queue)
-      end
 
       it 'returns accepted ingestion without synchronous contradiction results when disabled' do
         expect(host.handle_ingest(content: 'test fact')).to include(success: true, contradictions: [])
@@ -451,9 +385,9 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
 
       it 'makes enabled ingestion available to the asynchronous contradiction scan' do
         scanner = Legion::Extensions::Apollo::Runners::Contradictions
-        allow(scanner).to receive(:settings).and_return(Legion::Extensions::Apollo.settings)
-        Legion::Extensions::Apollo.settings[:contradiction][:enabled] = true
-        result = host.handle_ingest(content: 'enabled test')
+        result = Legion::Settings.with_overlay(extensions: { apollo: { contradiction: { enabled: true } } }) do
+          host.handle_ingest(content: 'enabled test')
+        end
 
         expect(result).to include(success: true, contradictions: [])
         expect(entry_model[result[:entry_id]].content).to eq('enabled test')
@@ -467,8 +401,6 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
     let(:host) { runner }
 
     context 'when Apollo data is not available' do
-      before { hide_const('Legion::Data::Model::Apollo') if defined?(Legion::Data::Model::Apollo) }
-
       it 'returns a structured error' do
         result = host.handle_query(query: 'test')
         expect(result[:success]).to be false
@@ -494,7 +426,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
       end
     end
 
-    context 'when Apollo data is available' do
+    context 'when Apollo data is available', :apollo_database do
       include_context 'persisted knowledge'
 
       before { persisted_entry }
@@ -507,7 +439,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
       end
     end
 
-    context 'when no results found' do
+    context 'when no results found', :apollo_database do
       include_context 'persisted knowledge'
 
       it 'returns empty entries array' do
@@ -518,7 +450,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
       end
     end
 
-    context 'when query is browse-shaped' do
+    context 'when query is browse-shaped', :apollo_database do
       include_context 'persisted knowledge'
 
       let!(:candidate) { persisted_entry(content: 'Candidate fact', status: 'candidate') }
@@ -551,7 +483,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
         expect(host.handle_query(query: 'clinical evidence')).to include(success: false, error: 'provider unavailable')
         expect(candidate.refresh.confidence).to eq(0.8)
         expect(confirmed.refresh.confidence).to eq(0.8)
-        expect(database[:apollo_access_logs].count).to eq(0)
+        expect(Legion::Data::Model::Apollo::AccessLog.count).to eq(0)
       end
 
       it 'propagates programming errors instead of presenting empty search results' do
@@ -571,15 +503,13 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
     end
 
     context 'when Apollo data is not available' do
-      before { hide_const('Legion::Data::Model::Apollo') if defined?(Legion::Data::Model::Apollo) }
-
       it 'returns a structured error' do
         result = host.retrieve_relevant(query: 'test')
         expect(result[:success]).to be false
       end
     end
 
-    context 'with a canonical database' do
+    context 'with a canonical database', :apollo_database do
       include_context 'persisted knowledge'
 
       it 'returns empty when query is nil' do
@@ -597,7 +527,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
       end
     end
 
-    context 'with valid query and data available' do
+    context 'with valid query and data available', :apollo_database do
       include_context 'persisted knowledge'
 
       let!(:entry) { persisted_entry }
@@ -607,7 +537,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
         expect(result[:success]).to be true
         expect(result[:count]).to eq(1)
         expect(result[:entries]).to contain_exactly(include(id: entry.id, content: entry.content))
-        expect(database[:apollo_access_logs].count).to eq(0)
+        expect(Legion::Data::Model::Apollo::AccessLog.count).to eq(0)
         expect(entry.refresh.confidence).to be > 0.8
       end
     end
@@ -617,8 +547,6 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
     let(:host) { runner }
 
     context 'when Apollo data is not available' do
-      before { hide_const('Legion::Data::Model::Apollo') if defined?(Legion::Data::Model::Apollo) }
-
       it 'returns a structured error' do
         result = host.handle_traverse(entry_id: 'uuid-123')
         expect(result[:success]).to be false
@@ -626,40 +554,28 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
       end
     end
 
-    context 'when Apollo data is available' do
-      let(:mock_entry_class) { double('Apollo::Entry') }
-      let(:mock_access_log_class) { double('Apollo::AccessLog') }
-      let(:mock_db) { double('db', database_type: :postgres) }
-      let(:traversal_results) do
-        [{ id: 'uuid-1', content: 'root', content_type: 'fact',
-           confidence: 0.8, tags: ['ruby'], source_agent: 'agent-1',
-           depth: 0, activation: 1.0 },
-         { id: 'uuid-2', content: 'related', content_type: 'concept',
-           confidence: 0.6, tags: ['ruby'], source_agent: 'agent-2',
-           depth: 1, activation: 0.48 }]
-      end
-
+    context 'when Apollo data is available', :apollo_database do
       before do
-        stub_const('Legion::Data::Model::Apollo::Entry', mock_entry_class)
-        stub_const('Legion::Data::Model::Apollo::AccessLog', mock_access_log_class)
-        allow(mock_entry_class).to receive(:db).and_return(mock_db)
-        allow(mock_db).to receive(:fetch).and_return(double(all: traversal_results))
-        allow(mock_access_log_class).to receive(:create)
+        Legion::Data::Model::Apollo::Entry.insert(id: 1, content: 'root', content_type: 'fact', status: 'confirmed',
+                                                  confidence: 0.8, tags: '["ruby"]', source_agent: 'agent-1')
+        Legion::Data::Model::Apollo::Entry.insert(id: 2, content: 'related', content_type: 'concept', status: 'confirmed',
+                                                  confidence: 0.6, tags: '["ruby"]', source_agent: 'agent-2')
+        Legion::Data::Model::Apollo::Relation.insert(from_entry_id: 1, to_entry_id: 2, relation_type: 'depends_on', weight: 0.8)
       end
 
       it 'executes traversal SQL and returns formatted entries' do
-        result = host.handle_traverse(entry_id: 'uuid-1', agent_id: 'agent-x')
+        result = host.handle_traverse(entry_id: 1, agent_id: 'agent-x')
         expect(result[:success]).to be true
         expect(result[:count]).to eq(2)
         expect(result[:entries].first[:depth]).to eq(0)
         expect(result[:entries].last[:activation]).to eq(0.48)
+        expect(Legion::Data::Model::Apollo::AccessLog.first.values).to include(entry_id: 1, agent_id: 'agent-x', action: 'query')
       end
     end
 
-    context 'when Sequel raises an error' do
+    context 'when Sequel raises an error', :apollo_database do
       before do
-        stub_const('Legion::Data::Model::Apollo::Entry', Class.new)
-        allow(Legion::Data::Model::Apollo::Entry).to receive(:db)
+        allow(Legion::Data::Model::Apollo::Entry).to receive(:select)
           .and_raise(Sequel::Error, 'connection lost')
       end
 
@@ -675,8 +591,6 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
     let(:host) { runner }
 
     context 'when Apollo data is not available' do
-      before { hide_const('Legion::Data::Model::Apollo') if defined?(Legion::Data::Model::Apollo) }
-
       it 'returns a structured error' do
         result = host.redistribute_knowledge(agent_id: 'agent-x')
         expect(result[:success]).to be false
@@ -684,7 +598,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
       end
     end
 
-    context 'when the departing agent has no confirmed entries' do
+    context 'when the departing agent has no confirmed entries', :apollo_database do
       include_context 'persisted knowledge'
 
       it 'returns success with zero redistributed' do
@@ -694,7 +608,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
       end
     end
 
-    context 'when the departing agent has confirmed entries' do
+    context 'when the departing agent has confirmed entries', :apollo_database do
       include_context 'persisted knowledge'
 
       let(:stored_traces) { [] }
@@ -728,9 +642,8 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
       end
     end
 
-    context 'when Sequel raises an error' do
+    context 'when Sequel raises an error', :apollo_database do
       before do
-        stub_const('Legion::Data::Model::Apollo::Entry', Class.new)
         allow(Legion::Data::Model::Apollo::Entry).to receive(:where)
           .and_raise(Sequel::Error, 'db error')
       end
@@ -747,8 +660,6 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
     let(:host) { runner }
 
     context 'when Legion::Data is not available' do
-      before { allow(Legion::Data).to receive(:connection).and_return(nil) }
-
       it 'returns a structured error' do
         result = host.prepare_mesh_export(target_domain: 'clinical_care')
         expect(result[:success]).to be false
@@ -756,14 +667,13 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
       end
     end
 
-    context 'when data is available' do
+    context 'when data is available', :apollo_database do
       include_context 'persisted knowledge'
 
       let!(:clinical_entry) { persisted_entry(content: 'treatment', knowledge_domain: 'clinical_care') }
       let!(:claims_entry) { persisted_entry(content: 'denial', knowledge_domain: 'claims_optimization') }
 
       before do
-        allow(Legion::Data).to receive(:connection).and_return(database)
         persisted_entry(content: 'private treatment', knowledge_domain: 'clinical_care',
                         access_scope: 'private', identity_principal_id: 7)
       end
@@ -773,6 +683,13 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
 
         expect(result).to include(success: true, target_domain: 'clinical_care')
         expect(result[:entries]).to contain_exactly(include(id: clinical_entry.id))
+      end
+
+      it 'applies the configured domain rule for a string target before limiting export' do
+        Legion::Settings.with_overlay(extensions: { apollo: { domain_isolation: { partner: ['claims_optimization'] } } }) do
+          result = host.prepare_mesh_export(target_domain: 'partner', limit: 1)
+          expect(result[:entries]).to contain_exactly(include(id: claims_entry.id))
+        end
       end
 
       it 'allows all public domains when target is general' do
@@ -793,8 +710,6 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
     let(:host) { runner }
 
     context 'when Legion::Data is not available' do
-      before { allow(Legion::Data).to receive(:connection).and_return(nil) }
-
       it 'returns zero counts with error' do
         result = host.handle_erasure_request(agent_id: 'agent-dead')
         expect(result[:deleted]).to eq(0)
@@ -803,10 +718,18 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
       end
     end
 
-    context 'when data is available' do
+    context 'when data is available', :apollo_database do
       include_context 'persisted knowledge'
 
-      before { allow(Legion::Data).to receive(:connection).and_return(database) }
+      it 'rolls back removal if redaction fails' do
+        candidate = persisted_entry(content: 'retryable', status: 'candidate', source_agent: 'retired')
+        allow(Legion::Data::Model::Apollo::Entry).to receive(:where).and_call_original
+        allow(Legion::Data::Model::Apollo::Entry).to receive(:where).with(source_agent: 'retired', status: 'confirmed')
+                                                                    .and_raise(Sequel::Error, 'redaction failed')
+
+        expect(host.handle_erasure_request(agent_id: 'retired')).to include(deleted: 0, redacted: 0, error: 'redaction failed')
+        expect(candidate.refresh.source_agent).to eq('retired')
+      end
 
       it 'deletes unconfirmed knowledge and redacts identity without erasing corroborated content or other agents' do
         candidate = persisted_entry(content: 'unconfirmed', status: 'candidate', source_agent: 'agent-dead')
@@ -824,11 +747,9 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
       end
     end
 
-    context 'when Sequel raises an error' do
+    context 'when Sequel raises an error', :apollo_database do
       before do
-        allow(Legion::Data).to receive(:connection).and_return(double('conn').tap do |c|
-          allow(c).to receive(:[]).and_raise(Sequel::Error, 'db gone')
-        end)
+        allow(Legion::Data::Model::Apollo::Entry).to receive(:where).and_raise(Sequel::Error, 'db gone')
       end
 
       it 'returns zero counts with the error message' do

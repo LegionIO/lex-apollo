@@ -11,17 +11,14 @@ module Legion
           include Legion::Extensions::Apollo::Helpers::Capability
           include Legion::Extensions::Apollo::Transport::SubscriptionDelivery
 
+          check_subtask false
+          use_runner false
+
           def runner_class(**) = Legion::Extensions::Apollo::Runners::Writeback
           def runner_function = 'handle_vectorize'
-          def use_runner?     = false
-          def check_subtask?  = false
-          def generate_task?  = false
 
           def enabled?(**) # rubocop:disable Legion/Extension/ActorEnabledSideEffects
             capability_can_embed?
-          rescue StandardError => e
-            handle_exception(e, level: :warn, operation: 'apollo.writeback_vectorize.enabled')
-            false
           end
         end
       end

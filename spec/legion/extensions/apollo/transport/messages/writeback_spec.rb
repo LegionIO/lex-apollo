@@ -120,6 +120,7 @@ RSpec.describe Legion::Extensions::Apollo::Transport::Messages::Writeback do
     it 'rejects explicit invalid confirmation timeouts without sending a message' do
       [nil, 0, -1, '5000', Float::INFINITY, Float::NAN].each do |value|
         expect { message.publish({ publish_confirm_timeout_ms: value }) }.to raise_error(ArgumentError, /publish_confirm_timeout_ms/)
+        expect { message.publish(publish_confirm_timeout_ms: value) }.to raise_error(ArgumentError, /publish_confirm_timeout_ms/)
         expect { described_class.new(**base_opts, publish_confirm_timeout_ms: value).publish }
           .to raise_error(ArgumentError, /publish_confirm_timeout_ms/)
       end

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
-require 'legion/transport/message'
+require 'legion/transport'
+require 'legion/extensions/apollo/transport/exchanges/apollo'
 require 'legion/extensions/apollo/helpers/entry_visibility'
 
 module Legion

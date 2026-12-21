@@ -2,63 +2,30 @@
 
 require 'sequel'
 require 'spec_helper'
+require 'open3'
+require 'rbconfig'
 require 'legion/extensions/apollo/runners/search'
 
-RSpec.describe Legion::Extensions::Apollo::Runners::Search do
+RSpec.describe Legion::Extensions::Apollo::Runners::Search, :apollo_database do
   let(:storage) { Object.new.extend(Legion::Extensions::Apollo::Helpers::Storage) }
-  let(:db) { Sequel.sqlite }
   let(:provenance) do
     { space_id: 'a' * 64, dimensions: 2, provider: 'test', model: 'embedding', instance: 'local',
       model_revision: nil, identity_source: 'instance', task: 'document',
       prefixes: { document: '', query: '' }, normalization: 'none' }
   end
 
-  before do
-    allow(described_class).to receive(:settings).and_return(Legion::Extensions::Apollo.default_settings)
-    db.create_table(:apollo_entries) do
-      primary_key :id
-      String :content
-      String :content_type
-      Float :confidence
-      String :tags
-      String :source_agent
-      String :source_channel
-      Integer :access_count, default: 0
-      DateTime :created_at
-      String :knowledge_domain
-      String :status
-      String :access_scope
-      Integer :identity_principal_id
-      Integer :identity_id
-      String :embedding
-      String :embedding_space_id
-      Integer :embedding_dimensions
-      String :embedding_provenance
-    end
-    db.create_table(:identities) do
-      primary_key :id
-      Integer :principal_id
-    end
-    db.create_table(:identity_group_memberships) do
-      Integer :principal_id
-      Integer :group_id
-    end
-  end
-
-  after { db.disconnect }
-
   def insert_entry(vector: [1.0, 0.0], vector_provenance: provenance, tags: [], **attributes)
-    db[:apollo_entries].insert({ content: 'entry', content_type: 'fact', confidence: 0.9,
+    Legion::Data::Model::Apollo::Entry.insert({ content: 'entry', content_type: 'fact', confidence: 0.9,
                                  status: 'confirmed', access_scope: 'global',
-                                 embedding: storage.send(:storage_serialize_embedding, db: db, vector: vector),
+                                 embedding: storage.send(:storage_serialize_embedding, vector: vector),
                                  embedding_space_id: vector_provenance&.dig(:space_id),
                                  embedding_dimensions: vector_provenance&.dig(:dimensions),
-                                 embedding_provenance: storage.send(:storage_serialize_provenance, db: db, provenance: vector_provenance),
-                                 tags: storage.send(:storage_serialize_tags, db: db, tags: tags) }.merge(attributes))
+                                 embedding_provenance: storage.send(:storage_serialize_provenance, provenance: vector_provenance),
+                                 tags: storage.send(:storage_serialize_tags, tags: tags) }.merge(attributes))
   end
 
   def search(**filters)
-    described_class.semantic_search(db: db, embedding: [1.0, 0.0], provenance: provenance.merge(task: 'query'), **filters).fetch(:entries)
+    described_class.semantic_search(embedding: [1.0, 0.0], provenance: provenance.merge(task: 'query'), **filters).fetch(:entries)
   end
 
   it 'ranks every eligible row before taking top-k and preserves native ids and decoded tags' do
@@ -109,23 +76,48 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Search do
     insert_entry(access_scope: 'team', identity_principal_id: 11)
     own = insert_entry(vector: [0.8, 0.6], access_scope: 'private', identity_principal_id: 11)
 
-    results = described_class.semantic_search(db: db, embedding: [1.0, 0.0], provenance: provenance,
+    results = described_class.semantic_search(embedding: [1.0, 0.0], provenance: provenance,
                                               limit: 1, access_scope: 'private', identity_principal_id: 11).fetch(:entries)
     expect(results).to contain_exactly(include(id: own, access_scope: 'private', identity_principal_id: 11))
   end
   it 'honors private ownership, identity ownership and team membership without exposing other owners' do
     global = insert_entry
     private_entry = insert_entry(access_scope: 'private', identity_principal_id: 11)
-    identity = db[:identities].insert(principal_id: 11)
+    identity = Legion::Data::Model::Identity::Identity.insert(principal_id: 11)
     identity_entry = insert_entry(access_scope: 'private', identity_id: identity)
     team = insert_entry(access_scope: 'team', identity_principal_id: 22)
-    db[:identity_group_memberships].multi_insert([{ principal_id: 11, group_id: 1 }, { principal_id: 22, group_id: 1 }])
+    Legion::Data::Model::Identity::GroupMembership.multi_insert([{ principal_id: 11, group_id: 1 }, { principal_id: 22, group_id: 1 }])
     insert_entry(access_scope: 'private', identity_principal_id: 22)
     insert_entry(access_scope: 'team', identity_principal_id: 33)
     insert_entry(access_scope: 'private')
 
     expect(search(requesting_principal_id: 11).map { |row| row[:id] }).to eq([global, private_entry, identity_entry, team])
     expect(search(requesting_principal_id: 0).map { |row| row[:id] }).to eq([global])
+  end
+
+  it 'requires active identities and current membership for both sides of a shared team' do
+    inactive = Legion::Data::Model::Identity::Identity.insert(principal_id: 11, active: false)
+    alias_id = Legion::Data::Model::Identity::Identity.insert(principal_id: 11, active: true)
+    insert_entry(access_scope: 'private', identity_id: inactive)
+    insert_entry(access_scope: 'private', identity_id: alias_id, identity_principal_id: 22)
+    insert_entry(access_scope: 'team', identity_principal_id: 22)
+    insert_entry(access_scope: 'team', identity_principal_id: 33)
+    insert_entry(access_scope: 'team', identity_principal_id: 44)
+    Legion::Data::Model::Identity::GroupMembership.insert(principal_id: 11, group_id: 1)
+    Legion::Data::Model::Identity::GroupMembership.insert(principal_id: 22, group_id: 1, expires_at: Time.now - 60)
+    Legion::Data::Model::Identity::GroupMembership.insert(principal_id: 33, group_id: 1, status: 'stale')
+    Legion::Data::Model::Identity::GroupMembership.insert(principal_id: 11, group_id: 2, status: 'expired')
+    Legion::Data::Model::Identity::GroupMembership.insert(principal_id: 44, group_id: 2)
+
+    expect(search(requesting_principal_id: 11)).to be_empty
+  end
+
+  it 'filters previously promoted private context before limiting results' do
+    insert_entry(source_context: Legion::JSON.dump({ nested: [{ gaia_private: true }] }))
+    insert_entry(source_context: Legion::JSON.dump({ matches: [{ incognito: true }] }))
+    insert_entry(source_context: Legion::JSON.dump({ context: { 'gaia:advisory' => {} } }))
+    public_entry = insert_entry(vector: [0.8, 0.6], source_context: Legion::JSON.dump({ gaia_private: false }))
+    expect(search(limit: 1)).to contain_exactly(include(id: public_entry))
   end
 
   it 'matches any and all tags safely with quoted values' do
@@ -139,6 +131,35 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Search do
       expected = mode == :all ? [both] : [both, one]
       expect(search(tags: ['ruby', quoted], tag_match: mode).map { |row| row[:id] }).to eq(expected)
     end
+  end
+
+  it 'generates PostgreSQL distance and graph queries with the same model scopes' do
+    # Generate the PostgreSQL dialect without requiring a running server.
+    script = <<~'RUBY'
+      require 'legion/extensions/apollo'
+      database = Sequel.mock(host: :postgres, server_version: 170000)
+      database.extension(:pg_array, :pg_json)
+      Legion::Data::Connection.sequel = database
+      Sequel::Model.db = database
+      require 'legion/data/models/apollo/entries'
+      require 'legion/data/models/apollo/relation'
+      require 'legion/data/models/identity/identity'
+      require 'legion/data/models/identity/group_memberships'
+      provenance = Legion::JSON.load($stdin.read)
+      Legion::Extensions::Apollo::Runners::Search.semantic_search(
+        embedding: [1.0, 0.0], provenance: provenance, limit: 2, tags: ["quoted'entry"], requesting_principal_id: 19
+      )
+      search = database.sqls.last
+      Legion::Extensions::Apollo::Runners::Knowledge.handle_traverse(entry_id: 'fixture', requesting_principal_id: 19)
+      puts "APOLLO_RESULT=#{Legion::JSON.dump({ search: search, graph: database.sqls.last })}"
+    RUBY
+    stdout, stderr, status = Open3.capture3(RbConfig.ruby, '-Ilib', '-e', script, stdin_data: Legion::JSON.dump(provenance.merge(task: 'query')))
+    expect(status).to be_success, stderr
+    statements = ApolloSpecOutput.parse(stdout)
+    expect(statements[:search]).to include('AS MATERIALIZED', 'vector_dims', 'vector_norm', "quoted''entry", 'identity_group_memberships')
+    expect(statements[:search]).to match(/jsonb_path_exists.*embedding <=> CAST.*LIMIT 2/m)
+    expect(statements[:graph]).to include('WITH RECURSIVE', 'row_number()', 'identity_group_memberships')
+    expect(statements[:graph].scan('gaia_private').size).to eq(2)
   end
 
   it 'excludes legacy, different-space, inconsistent and malformed vectors without comparison' do
@@ -155,20 +176,20 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Search do
   end
 
   it 'rejects a query without valid provenance rather than searching a guessed vector space' do
-    expect { described_class.semantic_search(db: db, embedding: [1.0, 0.0], provenance: nil) }.to raise_error(ArgumentError)
+    expect { described_class.semantic_search(embedding: [1.0, 0.0], provenance: nil) }.to raise_error(ArgumentError)
     expect { search(limit: 0) }.to raise_error(ArgumentError)
   end
 
   it 'returns the successful result envelope with an accurate count' do
     winner = insert_entry
-    expect(described_class.semantic_search(db: db, embedding: [1.0, 0.0], provenance: provenance))
+    expect(described_class.semantic_search(embedding: [1.0, 0.0], provenance: provenance))
       .to include(success: true, count: 1, entries: [include(id: winner)])
   end
 
   it 'raises for malformed stored tags instead of reporting an empty successful search' do
     insert_entry(tags: ['valid'])
     id = insert_entry
-    db[:apollo_entries].where(id: id).update(tags: 'malformed')
+    Legion::Data::Model::Apollo::Entry.where(id: id).update(tags: 'malformed')
     expect { search }.to raise_error(Legion::JSON::ParseError)
   end
 end

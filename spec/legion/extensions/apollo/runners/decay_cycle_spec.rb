@@ -6,11 +6,6 @@ require 'legion/extensions/apollo/runners/maintenance'
 RSpec.describe 'Apollo Decay Cycle' do
   let(:maintenance) { Legion::Extensions::Apollo::Runners::Maintenance }
 
-  before do
-    allow(Legion::Data).to receive(:connection).and_return(nil)
-    allow(maintenance).to receive(:settings).and_return(Legion::Extensions::Apollo.settings)
-  end
-
   describe '#run_decay_cycle' do
     it 'returns an explicit unavailable error when the database is absent' do
       expect(maintenance.run_decay_cycle).to include(

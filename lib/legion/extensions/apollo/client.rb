@@ -6,6 +6,7 @@ require 'legion/extensions/apollo/helpers/confidence'
 require 'legion/extensions/apollo/helpers/similarity'
 require 'legion/extensions/apollo/helpers/graph_query'
 require 'legion/extensions/apollo/runners/knowledge'
+require 'legion/extensions/apollo/helpers/writeback'
 require 'legion/extensions/apollo/runners/expertise'
 require 'legion/extensions/apollo/runners/maintenance'
 
@@ -13,7 +14,6 @@ module Legion
   module Extensions
     module Apollo
       class Client
-        include Legion::Extensions::Apollo::Helpers::DataModels
         include Legion::Extensions::Apollo::Helpers::Confidence
         include Legion::Extensions::Apollo::Helpers::TagNormalizer
         include Legion::Extensions::Apollo::Helpers::Storage

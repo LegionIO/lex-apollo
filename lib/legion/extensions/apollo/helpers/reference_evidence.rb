@@ -9,13 +9,20 @@ module Legion
         # The host owns reference approval and supplies its scoped matcher.
         # Apollo only ranks the returned passages, entirely in memory.
         module ReferenceEvidence
-          class << self
-            def reference_evidence(scope:, references:, cues:, limit: Legion::Extensions::Apollo.default_settings[:reference_evidence][:max_results], **)
-              return [] unless block_given?
-              return [] unless limit.is_a?(Integer) && limit.positive?
+          extend Legion::Settings::Helper
 
-              policy = Legion::Extensions::Apollo.policy(section: :reference_evidence)
-              return [] unless references.is_a?(Array) && references.size.between?(1, policy[:max_references])
+          class << self
+            def reference_evidence(scope:, references:, cues:, limit: Legion::Extensions::Apollo::MAX_REFERENCE_RESULTS, **)
+              return [] unless block_given?
+              raise ArgumentError, 'reference_evidence must be an object' unless settings[:reference_evidence].is_a?(Hash)
+
+              max_references = settings[:reference_evidence][:max_references]
+              max_results = settings[:reference_evidence][:max_results]
+              smoothing = settings[:reference_evidence][:rarity_smoothing]
+              validate_reference_limits(max_references: max_references, max_results: max_results, smoothing: smoothing)
+
+              return [] unless limit.is_a?(Integer) && limit.positive?
+              return [] unless references.is_a?(Array) && references.size.between?(1, max_references)
 
               candidates = references.flat_map do |reference|
                 yield(scope: scope, reference: reference, cues: cues)
@@ -23,15 +30,27 @@ module Legion
               return [] if candidates.empty?
 
               rank_evidence(candidates: candidates.uniq { |entry| entry[:id] },
-                            limit:      [limit, policy[:max_results]].min,
-                            smoothing:  policy[:rarity_smoothing].to_f)
+                            limit:      [limit, max_results].min,
+                            smoothing:  smoothing.to_f)
             end
 
             private
 
+            def validate_reference_limits(max_references:, max_results:, smoothing:, **)
+              unless max_references.is_a?(Integer) && max_references.between?(1, Legion::Extensions::Apollo::MAX_REFERENCES)
+                raise ArgumentError, 'invalid reference_evidence max_references'
+              end
+              unless max_results.is_a?(Integer) && max_results.between?(1, Legion::Extensions::Apollo::MAX_REFERENCE_RESULTS)
+                raise ArgumentError, 'invalid reference_evidence max_results'
+              end
+              return if smoothing.is_a?(Numeric) && smoothing.real? && smoothing.to_f.finite? && smoothing.to_f.positive?
+
+              raise ArgumentError, 'invalid reference_evidence rarity_smoothing'
+            end
+
             # Weight literal cues by inverse document frequency. Repeating a
             # paragraph within one document contributes no independent votes.
-            def rank_evidence(candidates:, limit:, smoothing:)
+            def rank_evidence(candidates:, limit:, smoothing:, **)
               documents = candidates.group_by { |entry| entry[:document_id] }.values
               hits = documents.flat_map { |rows| rows.flat_map { |row| row[:matched_cues] }.uniq }.tally
               weights = hits.transform_values { |count| 1.0 + Math.log((documents.size + smoothing) / (count + smoothing)) }
@@ -39,7 +58,7 @@ module Legion
               return [] unless total.positive?
 
               scored = candidates.map do |entry|
-                weight = entry[:matched_cues].sum { |cue| weights.fetch(cue) }
+                weight = entry[:matched_cues].uniq.sum { |cue| weights.fetch(cue) }
                 entry.merge(score: (weight / total).round(6), gaia_private: true)
               end
               scored.sort_by { |row| [-row[:score], row[:document_id], row[:line], row[:offset]] }.first(limit)

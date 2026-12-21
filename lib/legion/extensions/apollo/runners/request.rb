@@ -1,10 +1,10 @@
 # frozen_string_literal: true
 
+require 'legion/data'
 require 'legion/transport'
 require 'legion/extensions/apollo/transport/messages/query'
 require 'legion/extensions/apollo/transport/messages/ingest'
 require 'legion/extensions/apollo/helpers/search_inputs'
-require 'legion/extensions/apollo/helpers/data_models'
 require 'legion/extensions/apollo/helpers/entry_visibility'
 require 'legion/extensions/apollo/runners/knowledge'
 module Legion
@@ -15,7 +15,6 @@ module Legion
           include Legion::Settings::Helper
           include Legion::Logging::Helper
           include Legion::Transport::Helper
-          include Legion::Extensions::Apollo::Helpers::DataModels
           include Legion::Extensions::Apollo::Helpers::EntryVisibility
           extend self
 
@@ -39,13 +38,13 @@ module Legion
             false
           end
 
-          def query(text:, limit: Legion::Extensions::Apollo.policy(section: :query, configured: settings)[:default_limit],
-                    min_confidence: Legion::Extensions::Apollo.policy(section: :query, configured: settings)[:default_min_confidence], tags: nil,
+          def query(text:, limit: settings[:query][:default_limit],
+                    min_confidence: settings[:query][:default_min_confidence], tags: nil,
                     domain: nil, agent_id: 'unknown', **options)
             return entry_rejection if entry_restricted?(payload: options.merge(tags: tags, text: text))
 
             limit = Legion::Extensions::Apollo::Helpers::SearchInputs.normalize_limit(value: limit)
-            if data_model_entry
+            if defined?(Legion::Data::Model::Apollo::Entry)
               Legion::Extensions::Apollo::Runners::Knowledge.handle_query(query: text, limit: limit, min_confidence: min_confidence,
                                                                           tags: tags, domain: domain, agent_id: agent_id, **options)
             elsif transport_session_open?
@@ -56,14 +55,13 @@ module Legion
             end
           end
 
-          def retrieve(text:, limit: Legion::Extensions::Apollo.policy(section: :query, configured: settings)[:retrieval_limit],
-                       min_confidence: Legion::Extensions::Apollo.policy(section:    :query,
-                                                                         configured: settings)[:default_min_confidence], tags: nil, domain: nil,
+          def retrieve(text:, limit: settings[:query][:retrieval_limit],
+                       min_confidence: settings[:query][:default_min_confidence], tags: nil, domain: nil,
                        **options)
             return entry_rejection if entry_restricted?(payload: options.merge(tags: tags, text: text))
 
             limit = Legion::Extensions::Apollo::Helpers::SearchInputs.normalize_limit(value: limit)
-            if data_model_entry
+            if defined?(Legion::Data::Model::Apollo::Entry)
               Legion::Extensions::Apollo::Runners::Knowledge.retrieve_relevant(query: text, limit: limit, min_confidence: min_confidence,
                                                                                tags: tags, domain: domain, **options)
             elsif transport_session_open?
@@ -77,7 +75,7 @@ module Legion
           def ingest(content:, content_type:, tags: [], source_agent: 'unknown', **options)
             return entry_rejection if entry_restricted?(payload: options.merge(tags: tags, content: content))
 
-            if data_model_entry
+            if defined?(Legion::Data::Model::Apollo::Entry)
               Legion::Extensions::Apollo::Runners::Knowledge.handle_ingest(content: content, content_type: content_type,
                                                                            tags: tags, source_agent: source_agent, **options)
             elsif transport_session_open?
@@ -88,11 +86,11 @@ module Legion
             end
           end
 
-          def traverse(entry_id:, depth: Legion::Extensions::Apollo.policy(section: :graph, configured: settings)[:default_depth],
+          def traverse(entry_id:, depth: settings[:graph][:default_depth],
                        relation_types: nil, agent_id: 'unknown', **options)
             return entry_rejection if entry_restricted?(payload: options)
 
-            if data_model_entry
+            if defined?(Legion::Data::Model::Apollo::Entry)
               Legion::Extensions::Apollo::Runners::Knowledge.handle_traverse(entry_id: entry_id, depth: depth,
                                                                              relation_types: relation_types, agent_id: agent_id, **options)
             elsif transport_session_open?
@@ -114,23 +112,24 @@ module Legion
             identity[:identity_id] = Legion::Identity::Process.db_identity_id unless options.key?(:identity_id)
             identity[:identity_canonical_name] = Legion::Identity::Process.canonical_name unless options.key?(:identity_canonical_name)
             identity.compact
-          rescue StandardError => e
-            handle_exception(e, level: :warn, operation: 'apollo.request.process_identity')
-            raise
           end
 
           def request_publish_query(**payload)
+            payload = payload.except(:routing_key, :exchange)
             Legion::Extensions::Apollo::Transport::Messages::Query.new(**payload).publish!
             { success: true, dispatched: :transport, payload: payload }
-          rescue StandardError => e
+          rescue IOError, SystemCallError, Timeout::Error, Legion::Transport::PublishRejected,
+                 Legion::Transport::EncryptionNotReady, Legion::Transport::PayloadTooLarge => e
             handle_exception(e, level: :warn, operation: 'apollo.request.publish_query')
             { success: false, error: e.message }
           end
 
           def request_publish_ingest(**payload)
+            payload = payload.except(:routing_key, :exchange)
             Legion::Extensions::Apollo::Transport::Messages::Ingest.new(**payload).publish!
             { success: true, dispatched: :transport, payload: payload }
-          rescue StandardError => e
+          rescue IOError, SystemCallError, Timeout::Error, Legion::Transport::PublishRejected,
+                 Legion::Transport::EncryptionNotReady, Legion::Transport::PayloadTooLarge => e
             handle_exception(e, level: :warn, operation: 'apollo.request.publish_ingest')
             { success: false, error: e.message }
           end

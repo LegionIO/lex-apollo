@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
-require 'legion/transport/message'
+require 'legion/transport'
+require 'legion/extensions/apollo/transport/exchanges/apollo'
 require 'legion/extensions/apollo/helpers/entry_visibility'
 require 'securerandom'
 require 'timeout'
@@ -41,10 +42,10 @@ module Legion
               super(options: options.except(:content_type))
             end
 
-            def publish(options = nil, **)
+            def publish(options = nil, **overrides)
               raise ArgumentError, 'Invalid Apollo writeback message' unless @valid
 
-              publication = options || {}
+              publication = options.to_h.merge(overrides)
               if publication.key?(:publish_confirm_timeout_ms) || @options.key?(:publish_confirm_timeout_ms)
                 timeout_ms = publication.fetch(:publish_confirm_timeout_ms) { @options[:publish_confirm_timeout_ms] }
                 unless timeout_ms.is_a?(Numeric) && timeout_ms.real? && timeout_ms.finite? && timeout_ms.positive?
@@ -60,7 +61,7 @@ module Legion
 
               raise IOError, result[:error] || "Apollo writeback publication was not accepted: #{result[:status]}"
             rescue StandardError => e
-              handle_exception(e, level: :warn, operation: 'apollo.writeback.publish')
+              handle_exception(e, level: :warn, operation: 'apollo.writeback.publish', handled: false)
               raise
             end
 

@@ -4,9 +4,6 @@ require 'spec_helper'
 require 'legion/extensions/apollo/gaia_integration'
 require 'legion/extensions/apollo/runners/entity_watchdog'
 RSpec.describe Legion::Extensions::Apollo::GaiaIntegration do
-  before do
-    hide_const('Legion::Data::Model::Apollo::Expertise') if defined?(Legion::Data::Model::Apollo::Expertise)
-  end
   describe '.publishable?' do
     it 'never publishes protected state even when confidence and novelty are high' do
       insight = { confidence: 0.95, novelty: 0.8, content: 'fixture' }
@@ -16,9 +13,10 @@ RSpec.describe Legion::Extensions::Apollo::GaiaIntegration do
     end
 
     it 'uses configured thresholds without overriding a zero gate' do
-      allow(Legion::Extensions::Apollo).to receive(:settings).and_return(confidence: { write_gate: 0.0, novelty_gate: 0.8 })
-      expect(described_class.publishable?(insight: { confidence: 0.1, novelty: 0.9 })).to be(true)
-      expect(described_class.publishable?(insight: { confidence: 0.9, novelty: 0.5 })).to be(false)
+      Legion::Settings.with_overlay(extensions: { apollo: { confidence: { write_gate: 0.0, novelty_gate: 0.8 } } }) do
+        expect(described_class.publishable?(insight: { confidence: 0.1, novelty: 0.9 })).to be(true)
+        expect(described_class.publishable?(insight: { confidence: 0.9, novelty: 0.5 })).to be(false)
+      end
     end
 
     it 'returns true when above thresholds' do
@@ -39,22 +37,13 @@ RSpec.describe Legion::Extensions::Apollo::GaiaIntegration do
   end
 
   describe '.handle_mesh_departure' do
-    it 'uses the configured critical threshold only for domains with no remaining expert' do
-      Sequel.sqlite do |db|
-        db.create_table(:expertise) do
-          primary_key :id
-          String :domain
-          String :agent_id
-        end
-        model = Class.new(Sequel::Model(db[:expertise]))
-        allow(described_class).to receive(:data_model_expertise).and_return(model)
-        %w[storage compute networking].each { |domain| model.create(domain: domain, agent_id: 'retiring') }
-        model.create(domain: 'storage', agent_id: 'remaining')
-        expect(described_class.handle_mesh_departure(agent_id: 'retiring')).to include(severity: :warning)
-        allow(Legion::Extensions::Apollo).to receive(:settings).and_return(expertise: { critical_domain_threshold: 1 })
-        expect(described_class.handle_mesh_departure(agent_id: 'retiring'))
-          .to include(severity: :critical, domains_at_risk: contain_exactly('compute', 'networking'))
-      end
+    it 'uses the configured critical threshold only for domains with no remaining expert', :apollo_database do
+      %w[storage compute networking].each { |domain| Legion::Data::Model::Apollo::Expertise.create(domain: domain, agent_id: 'retiring') }
+      Legion::Data::Model::Apollo::Expertise.create(domain: 'storage', agent_id: 'remaining')
+      expect(described_class.handle_mesh_departure(agent_id: 'retiring')).to include(severity: :warning)
+      allow(Legion::Extensions::Apollo).to receive(:settings).and_return(expertise: { critical_domain_threshold: 1 })
+      expect(described_class.handle_mesh_departure(agent_id: 'retiring'))
+        .to include(severity: :critical, domains_at_risk: contain_exactly('compute', 'networking'))
     end
 
     it 'returns nil when canonical expertise model is unavailable' do

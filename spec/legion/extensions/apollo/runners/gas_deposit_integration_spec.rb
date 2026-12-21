@@ -3,7 +3,6 @@
 require 'spec_helper'
 require 'open3'
 require 'rbconfig'
-require 'json'
 
 RSpec.describe 'Apollo GAS relation persistence' do
   let(:deposit_script) do
@@ -11,63 +10,24 @@ RSpec.describe 'Apollo GAS relation persistence' do
       require 'sequel'
       require 'rspec'
       require 'spec_helper'
-      require 'json'
       require 'legion/extensions/apollo/helpers/writeback'
       require 'legion/extensions/apollo/runners/gas'
-      db = Sequel.sqlite
-      db.create_table(:apollo_entries) do
-        primary_key :id
-        String :content
-        String :content_hash
-        String :content_type
-        String :status
-        String :access_scope
-        Integer :identity_principal_id
-        Float :confidence
-        String :embedding
-        String :embedding_space_id
-        Integer :embedding_dimensions
-        String :embedding_provenance
-        DateTime :updated_at
-      end
-      db.run <<~SQL
-        CREATE UNIQUE INDEX idx_apollo_content_hash_owner ON apollo_entries (
-          content_hash, access_scope,
-          (CASE WHEN access_scope = 'global' THEN 0 ELSE COALESCE(identity_principal_id, 0) END)
-        ) WHERE status != 'archived' AND content_hash IS NOT NULL
-      SQL
-      db.create_table(:apollo_relations) do
-        primary_key :id
-        foreign_key :from_entry_id, :apollo_entries, null: false
-        foreign_key :to_entry_id, :apollo_entries, null: false
-        String :relation_type
-        String :source_agent
-        Float :weight
-        check(Sequel.~(relation_type: 'causes'))
-      end
-      db.create_table(:apollo_expertise) { primary_key :id }
-      db.create_table(:apollo_access_logs) { primary_key :id }
-      Legion::Data.const_set(:Model, Module.new) unless defined?(Legion::Data::Model)
-      Legion::Data::Model.const_set(:Apollo, Module.new)
-      { Entry: :apollo_entries, Relation: :apollo_relations, Expertise: :apollo_expertise,
-        AccessLog: :apollo_access_logs }.each do |name, table|
-        Legion::Data::Model::Apollo.const_set(name, Class.new(Sequel::Model(db[table])))
-      end
-      input = ::JSON.parse($stdin.read, symbolize_names: true)
+      require 'fixtures/apollo_database'
+      input = Legion::JSON.load($stdin.read)
       input[:entries].each do |entry|
         embedding = ApolloSpecEmbedding.result
-        db[:apollo_entries].insert(entry.merge(
+        Legion::Data::Model::Apollo::Entry.insert(entry.merge(
           content_hash: Legion::Extensions::Apollo::Helpers::Writeback.content_hash(content: entry[:content]),
-          embedding: ::JSON.generate(embedding[:vector]), embedding_dimensions: embedding[:dimensions],
+          embedding: Legion::JSON.dump(embedding[:vector]), embedding_dimensions: embedding[:dimensions],
           embedding_space_id: embedding[:embedding_provenance][:space_id],
-          embedding_provenance: ::JSON.generate(embedding[:embedding_provenance])
+          embedding_provenance: Legion::JSON.dump(embedding[:embedding_provenance])
         ))
       end
       result = Legion::Extensions::Apollo::Runners::Gas.send(
         :gas_phase_deposit, facts: input[:facts], relations: input[:relations], synthesis: [],
         audit_event: { request_id: 'gas-regression', identity_principal_id: 42 }
       )
-      puts "APOLLO_RESULT=#{::JSON.generate(result: result, relations: db[:apollo_relations].all)}"
+      puts "APOLLO_RESULT=#{Legion::JSON.dump({ result: result, relations: Legion::Data::Model::Apollo::Relation.all.map(&:values) })}"
     RUBY
   end
 
@@ -75,7 +35,7 @@ RSpec.describe 'Apollo GAS relation persistence' do
     stdout, stderr, status = Open3.capture3(
       RbConfig.ruby, '-Ilib', '-Ispec', '-e', deposit_script,
       chdir:      File.expand_path('../../../../..', __dir__),
-      stdin_data: JSON.generate(entries: entries, facts: facts, relations: relations)
+      stdin_data: Legion::JSON.dump({ entries: entries, facts: facts, relations: relations })
     )
     marker = 'APOLLO_RESULT='
     raise "GAS deposit process failed: #{stderr}\n#{stdout}" unless status.success? && stdout.include?(marker)

@@ -8,69 +8,20 @@ module Legion
     module Apollo
       extend Legion::Settings::Helper
 
-      # Standalone callers can arrive before the host has built the extension.
-      # Merge only the requested section, without changing the shared settings.
-      def self.policy(section:, configured: settings, **)
-        overrides = configured.fetch(section, {})
-        raise ArgumentError, "extensions.apollo.#{section} must be an object" unless overrides.is_a?(Hash)
-
-        defaults = default_settings.fetch(section)
-        values = defaults.merge(overrides)
-        validate_policy(section: section, values: values, defaults: defaults)
-        values
-      end
-
-      def self.validate_policy(section:, values:, defaults:, **)
-        case section
-        when :reference_evidence
-          validate_budgets(values: values, ceilings: defaults.slice(:max_references, :max_results))
-          validate_smoothing(value: values[:rarity_smoothing])
-        when :visibility
-          validate_budgets(values: values, ceilings: defaults)
-        when :writeback
-          validate_budgets(values: values, ceilings: defaults.slice(:max_tags))
-          %i[min_tag_length min_content_length max_content_length].each do |key|
-            raise ArgumentError, "invalid writeback #{key}" unless values[key].is_a?(Integer) && values[key].positive?
-          end
-        when :corroboration
-          validate_budgets(values: values, ceilings: defaults.slice(:candidate_limit, :evidence_limit))
-        when :expertise
-          threshold = values[:critical_domain_threshold]
-          raise ArgumentError, 'invalid expertise critical_domain_threshold' unless threshold.is_a?(Integer) && !threshold.negative?
-        when :confidence
-          validate_gates(values: values.slice(:write_gate, :novelty_gate))
-        end
-      end
-      private_class_method :validate_policy
-
-      def self.validate_gates(values:, **)
-        values.each do |key, value|
-          raise ArgumentError, "invalid confidence #{key}" unless value.is_a?(Numeric) && value.real? && value.finite? && value.between?(0, 1)
-        end
-      end
-      private_class_method :validate_gates
-
-      def self.validate_smoothing(value:, **)
-        return if value.is_a?(Numeric) && value.real? && value.to_f.finite? && value.to_f.positive?
-
-        raise ArgumentError, 'extensions.apollo.reference_evidence.rarity_smoothing must be finite and positive'
-      end
-      private_class_method :validate_smoothing
-
-      # The default disclosure and scan budgets are also their hard ceilings.
-      def self.validate_budgets(values:, ceilings:, **)
-        ceilings.each do |key, maximum|
-          raise ArgumentError, "#{key} must be an integer from 1 to #{maximum}" unless values[key].is_a?(Integer) && values[key].between?(1, maximum)
-        end
-      end
-      private_class_method :validate_budgets
+      # These ceilings are part of the disclosure and scan contracts.
+      MAX_REFERENCES = 16
+      MAX_REFERENCE_RESULTS = 3
+      MAX_ENVELOPE_DEPTH = 100
+      MAX_WRITEBACK_TAGS = 5
+      MAX_CORROBORATION_CANDIDATES = 100
+      MAX_CORROBORATION_EVIDENCE = 500
 
       def self.default_settings(**)
         {
-          visibility:          { max_envelope_depth: 100 },
+          visibility:          { max_envelope_depth: MAX_ENVELOPE_DEPTH },
           reference_evidence:  {
-            max_references:   16,
-            max_results:      3,
+            max_references:   MAX_REFERENCES,
+            max_results:      MAX_REFERENCE_RESULTS,
             rarity_smoothing: 1.0
           },
           confidence:          {
@@ -124,8 +75,8 @@ module Legion
           corroboration: {
             relation_weight:      1.0,
             scan_limit:           50,
-            candidate_limit:      100,
-            evidence_limit:       500,
+            candidate_limit:      MAX_CORROBORATION_CANDIDATES,
+            evidence_limit:       MAX_CORROBORATION_EVIDENCE,
             same_provider_weight: 0.5
           },
           expertise:     {
@@ -156,9 +107,9 @@ module Legion
             log_limit:             50
           },
           domain_isolation: {
-            'claims_optimization' => ['claims_optimization'],
-            'clinical_care'       => %w[clinical_care general],
-            'general'             => :all
+            claims_optimization: ['claims_optimization'],
+            clinical_care:       %w[clinical_care general],
+            general:             :all
           },
           data:             {
             apollo_write: false
@@ -168,7 +119,7 @@ module Legion
             min_content_length: 50,
             max_content_length: 4000,
             min_tag_length:     3,
-            max_tags:           5
+            max_tags:           MAX_WRITEBACK_TAGS
           },
           actors:           {
             decay_interval:           3600,
@@ -183,3 +134,6 @@ module Legion
     end
   end
 end
+
+# Standalone clients and reference matching can load before extension discovery.
+Legion::Settings.get.load_module_settings(extensions: { apollo: Legion::Extensions::Apollo.default_settings })

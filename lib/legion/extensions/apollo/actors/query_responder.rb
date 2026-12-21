@@ -10,11 +10,11 @@ module Legion
         class QueryResponder < Legion::Extensions::Actors::Subscription
           include Legion::Extensions::Apollo::Transport::SubscriptionDelivery
 
+          check_subtask false
+          use_runner false
+
           def runner_class    = Legion::Extensions::Apollo::Runners::QueryResponse
           def runner_function = 'handle_request'
-          def use_runner?     = false
-          def check_subtask?  = false
-          def generate_task?  = false
 
           def process_message(message, metadata, delivery_info, **)
             super(message, metadata, delivery_info).tap do |request|
@@ -30,10 +30,10 @@ module Legion
             @queue.channel.default_exchange.publish(
               payload, routing_key: @queue.name, headers: headers, content_type: metadata&.content_type,
               content_encoding: metadata&.content_encoding, reply_to: metadata&.reply_to,
-              correlation_id: metadata&.correlation_id, persistent: true
+              message_id: metadata&.message_id, correlation_id: metadata&.correlation_id, persistent: true
             )
             true
-          rescue StandardError => e
+          rescue IOError, SystemCallError, Timeout::Error, Bunny::Exception => e
             handle_exception(e, level: :warn, operation: 'apollo.query_responder.retry')
             false
           end

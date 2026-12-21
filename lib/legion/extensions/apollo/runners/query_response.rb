@@ -4,6 +4,7 @@ require 'legion/json'
 require 'securerandom'
 require 'timeout'
 require 'legion/transport/helper'
+require 'legion/transport/publisher'
 require 'legion/extensions/apollo/runners/knowledge'
 
 module Legion
@@ -75,31 +76,17 @@ module Legion
           def query_response_publish(result:, reply_to:, correlation_id:, **)
             raise ArgumentError, 'reply_to must be a nonempty string' unless reply_to.is_a?(String) && !reply_to.empty?
 
-            channel = transport_channel
-            exchange = channel.default_exchange
-            message_id = SecureRandom.uuid
-            returned = false
-            exchange.on_return do |_delivery, properties, _payload|
-              returned = true if properties.message_id == message_id
-            end
-            confirmed = Timeout.timeout(5) do
-              channel.confirm_select unless channel.using_publisher_confirmations?
-              exchange.publish(Legion::JSON.dump(result), routing_key: reply_to, correlation_id: correlation_id,
-                                message_id: message_id, content_type: 'application/json', content_encoding: 'identity', mandatory: true)
-              channel.wait_for_confirms
-            end
-            raise IOError, 'Apollo reply publication failed' unless confirmed == true && !returned
-          rescue Timeout::Error => e
-            handle_exception(e, level: :warn, operation: 'apollo.query_response.publish')
-            begin
-              Timeout.timeout(1) { channel.close if channel&.open? }
-            rescue StandardError => close_error
-              handle_exception(close_error, level: :warn, operation: 'apollo.query_response.close_channel')
-            end
-            raise
-          rescue StandardError => e
-            handle_exception(e, level: :warn, operation: 'apollo.query_response.publish')
-            raise
+            publication = Legion::Transport::Publisher.publish(
+              exchange: transport_channel.default_exchange, payload: Legion::JSON.dump(result),
+              envelope: { routing_key: reply_to, correlation_id: correlation_id, message_id: SecureRandom.uuid,
+                          content_type: 'application/json', content_encoding: 'identity' },
+              mandatory: true, publisher_confirm: true
+            )
+            return if publication[:accepted] == true
+
+            raise Timeout::Error, 'Apollo reply confirmation timed out' if publication[:status] == :confirm_timeout
+
+            raise IOError, publication[:error] || 'Apollo reply publication failed'
           end
         end
       end

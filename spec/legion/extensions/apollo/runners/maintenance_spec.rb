@@ -8,11 +8,6 @@ require 'legion/extensions/apollo/runners/maintenance'
 RSpec.describe Legion::Extensions::Apollo::Runners::Maintenance do
   let(:runner) { described_class }
 
-  before do
-    hide_const('Legion::Data::Model::Apollo') if defined?(Legion::Data::Model::Apollo)
-    allow(runner).to receive(:settings).and_return(Legion::Extensions::Apollo.settings)
-  end
-
   it 'retains client action envelopes without claiming completed service mutations when data is unavailable' do
     results = [runner.force_decay(factor: 0.5), runner.archive_stale(days: 90),
                runner.resolve_dispute(entry_id: 'uuid-123', resolution: :keep)]
@@ -25,46 +20,29 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Maintenance do
     let(:host) { runner }
 
     context 'when Legion::Data is not available' do
-      before { allow(Legion::Data).to receive(:connection).and_return(nil) }
-
       it 'returns an explicit unavailable error' do
         expect(host.run_decay_cycle).to include(success: false, decayed: 0, archived: 0,
                                                 error: 'apollo_data_not_available')
       end
     end
 
-    context 'with SQLite records spanning a batch boundary' do
-      let(:db) { Sequel.sqlite }
-
-      before do
-        db.create_table(:apollo_entries) do
-          primary_key :id
-          String :status
-          Float :confidence
-          DateTime :created_at
-          DateTime :updated_at
-        end
-        allow(Legion::Data).to receive(:connection).and_return(db)
-      end
-
-      after { db.disconnect }
-
+    context 'with SQLite records spanning a batch boundary', :apollo_database do
       it 'decays all eligible rows without skipping records as archived rows leave the batch scope' do
         old = Time.now - (30 * 86_400)
-        501.times { db[:apollo_entries].insert(status: 'candidate', confidence: 0.01, created_at: old) }
-        retained = db[:apollo_entries].insert(status: 'confirmed', confidence: 1.0, created_at: old)
-        young = db[:apollo_entries].insert(status: 'candidate', confidence: 0.01, created_at: Time.now)
+        501.times { Legion::Data::Model::Apollo::Entry.insert(status: 'candidate', confidence: 0.01, created_at: old) }
+        retained = Legion::Data::Model::Apollo::Entry.insert(status: 'confirmed', confidence: 1.0, created_at: old)
+        young = Legion::Data::Model::Apollo::Entry.insert(status: 'candidate', confidence: 0.01, created_at: Time.now)
 
         expect(host.run_decay_cycle(alpha: 0.3, min_confidence: 0.05)).to include(decayed: 502, archived: 501)
-        expect(db[:apollo_entries].where(status: 'archived').count).to eq(501)
-        expect(db[:apollo_entries][id: retained][:confidence]).to be_between(0.9, 1.0).exclusive
-        expect(db[:apollo_entries][id: young]).to include(status: 'candidate', confidence: 0.01)
+        expect(Legion::Data::Model::Apollo::Entry.where(status: 'archived').count).to eq(501)
+        expect(Legion::Data::Model::Apollo::Entry[id: retained][:confidence]).to be_between(0.9, 1.0).exclusive
+        expect(Legion::Data::Model::Apollo::Entry[id: young].values).to include(status: 'candidate', confidence: 0.01)
       end
 
       it 'applies approximately one day of power-law decay across 24 hourly cycles' do
         start_time = Time.now
         initial_confidence = 0.5
-        entry_id = db[:apollo_entries].insert(
+        entry_id = Legion::Data::Model::Apollo::Entry.insert(
           status: 'confirmed', confidence: initial_confidence, created_at: start_time - (8 * 86_400)
         )
 
@@ -74,7 +52,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Maintenance do
         end
 
         expected = initial_confidence * ((8.0 / 9.0)**Legion::Extensions::Apollo.settings[:power_law_alpha])
-        expect(db[:apollo_entries][id: entry_id][:confidence]).to be_within(0.001).of(expected)
+        expect(Legion::Data::Model::Apollo::Entry[id: entry_id][:confidence]).to be_within(0.001).of(expected)
       end
     end
   end
@@ -89,6 +67,15 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Maintenance do
         result = host.check_corroboration
         expect(result[:success]).to be false
         expect(result[:error]).to eq('apollo_data_not_available')
+      end
+    end
+
+    it 'rejects incorrectly configured scan limits before fetching candidates', :apollo_database do
+      expect(Legion::Data::Model::Apollo::Entry).not_to receive(:where)
+      [{ candidate_limit: 101 }, { candidate_limit: 0 }, { evidence_limit: 501 }, { evidence_limit: nil }].each do |limits|
+        Legion::Settings.with_overlay(extensions: { apollo: { corroboration: limits } }) do
+          expect { host.check_corroboration }.to raise_error(ArgumentError, /corroboration/)
+        end
       end
     end
 

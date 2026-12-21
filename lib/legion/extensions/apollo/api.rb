@@ -1,9 +1,9 @@
 # frozen_string_literal: true
 
-require 'sinatra/base' unless defined?(Sinatra)
+require 'legion/data'
+require 'sinatra/base'
 require 'legion/logging'
 require 'legion/json'
-require 'legion/extensions/apollo/helpers/data_models'
 require 'legion/extensions/apollo/helpers/entry_visibility'
 
 module Legion
@@ -11,37 +11,34 @@ module Legion
     module Apollo
       class Api < Sinatra::Base
         set :host_authorization, permitted: :any
-        include Legion::Extensions::Apollo::Helpers::DataModels
         include Legion::Extensions::Apollo::Helpers::EntryVisibility
-        extend Legion::Extensions::Apollo::Helpers::DataModels
 
         class << self
-          def stats_payload(now: Time.now)
-            return { error: 'apollo_data_not_available' } if data_model_entry.nil?
+          def stats_payload(now: Time.now, **)
+            return { error: 'apollo_data_not_available' } unless defined?(Legion::Data::Model::Apollo::Entry)
 
-            entries = data_model_entry
-            by_status = grouped_counts(entries, :status)
-            by_status['active'] = entries.exclude(status: 'archived').count
+            by_status = grouped_counts(column: :status)
+            by_status['active'] = Legion::Data::Model::Apollo::Entry.exclude(status: 'archived').count
 
             stats = {
-              total_entries:   entries.count,
-              recent_24h:      entries.where { created_at >= (now - 86_400) }.count,
-              avg_confidence:  average_confidence(entries),
+              total_entries:   Legion::Data::Model::Apollo::Entry.count,
+              recent_24h:      Legion::Data::Model::Apollo::Entry.where { created_at >= (now - 86_400) }.count,
+              avg_confidence:  average_confidence,
               by_status:       by_status,
-              by_content_type: grouped_counts(entries, :content_type)
+              by_content_type: grouped_counts(column: :content_type)
             }
-            stats[:total_relations] = data_model_relation.count unless data_model_relation.nil?
+            stats[:total_relations] = Legion::Data::Model::Apollo::Relation.count if defined?(Legion::Data::Model::Apollo::Relation)
             stats
           end
 
           private
 
-          def grouped_counts(entries, column)
-            entries.group_and_count(column).all.to_h { |row| [row[column].to_s, row[:count]] }
+          def grouped_counts(column:, **)
+            Legion::Data::Model::Apollo::Entry.group_and_count(column).all.to_h { |row| [row[column].to_s, row[:count]] }
           end
 
-          def average_confidence(entries)
-            avg = entries.avg(:confidence)
+          def average_confidence
+            avg = Legion::Data::Model::Apollo::Entry.avg(:confidence)
             avg&.to_f&.round(3)
           end
         end
@@ -119,7 +116,7 @@ module Legion
 
         # Health check
         get '/api/apollo/health' do
-          available = !data_model_entry.nil?
+          available = !defined?(Legion::Data::Model::Apollo::Entry).nil?
           json_dump({ status: available ? 'ok' : 'degraded', data_available: available })
         end
 
@@ -183,13 +180,14 @@ module Legion
           req = json_body
           halt 400, json_dump({ error: 'entry_id is required' }) unless req[:entry_id]
 
-          result = runner.handle_traverse(
+          traversal = {
             entry_id:                req[:entry_id],
-            depth:                   req[:depth] || Legion::Extensions::Apollo.policy(section: :graph)[:default_depth],
             relation_types:          req[:relation_types],
             agent_id:                req[:agent_id] || 'api',
             requesting_principal_id: apollo_request_identity[:identity_principal_id] || 0
-          )
+          }
+          traversal[:depth] = req[:depth] if req[:depth]
+          result = runner.handle_traverse(**traversal)
           status result[:success] ? 200 : 500
           json_dump(result)
         end
