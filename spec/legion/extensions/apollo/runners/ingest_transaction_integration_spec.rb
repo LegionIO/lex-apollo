@@ -3,7 +3,6 @@
 require 'spec_helper'
 require 'open3'
 require 'rbconfig'
-require 'json'
 
 RSpec.describe 'Apollo ingest transaction' do
   let(:ingest_script) do
@@ -11,75 +10,15 @@ RSpec.describe 'Apollo ingest transaction' do
       require 'sequel'
       require 'rspec'
       require 'spec_helper'
-      require 'json'
       require 'legion/extensions/apollo/runners/knowledge'
-      db = Sequel.sqlite
-      db.create_table(:apollo_entries) do
-        primary_key :id
-        String :content
-        String :content_type
-        Float :confidence
-        String :source_agent
-        String :source_provider
-        String :source_channel
-        String :source_context
-        String :tags
-        String :status
-        String :knowledge_domain
-        String :submitted_by
-        String :submitted_from
-        String :content_hash
-        String :access_scope
-        Integer :identity_principal_id
-        Integer :identity_id
-        String :identity_canonical_name
-        String :embedding
-        String :embedding_space_id
-        Integer :embedding_dimensions
-        String :embedding_provenance
-        DateTime :created_at
-        DateTime :updated_at
-        check(Sequel.lit("content != 'entry failure'"))
-      end
-      db.run <<~SQL
-        CREATE UNIQUE INDEX idx_apollo_content_hash_owner ON apollo_entries (
-          content_hash, access_scope,
-          (CASE WHEN access_scope = 'global' THEN 0 ELSE COALESCE(identity_principal_id, 0) END)
-        ) WHERE status != 'archived' AND content_hash IS NOT NULL
-      SQL
-      db.create_table(:apollo_expertise) do
-        primary_key :id
-        String :agent_id
-        String :domain
-        Float :proficiency
-        Integer :entry_count
-        DateTime :last_active_at
-        check(Sequel.lit("agent_id != 'fail-expertise'"))
-      end
-      db.create_table(:apollo_access_log) do
-        primary_key :id
-        Integer :entry_id
-        String :agent_id
-        String :action
-        check(Sequel.lit("agent_id != 'fail-audit'"))
-      end
-      input = ::JSON.parse($stdin.read, symbolize_names: true)
-      Legion.const_set(:LLM, Module.new) unless defined?(Legion::LLM)
-      Legion::LLM.const_set(:Call, Module.new) unless defined?(Legion::LLM::Call)
-      Legion::LLM::Call.const_set(:Embeddings, Module.new) unless defined?(Legion::LLM::Call::Embeddings)
+      require 'fixtures/apollo_database'
+      input = Legion::JSON.load($stdin.read)
       generated = []
       Legion::LLM::Call::Embeddings.define_singleton_method(:generate) do |text:, task:, **|
         generated << { text: text, task: task }
         raise Legion::LLM::LLMError, 'embedding provider unavailable' if input[:generation_error]
 
         ApolloSpecEmbedding.result(task: task)
-      end
-      Legion::Data.const_set(:Model, Module.new) unless defined?(Legion::Data::Model)
-      Legion::Data::Model.const_set(:Apollo, Module.new)
-      { Entry: :apollo_entries, Expertise: :apollo_expertise, AccessLog: :apollo_access_log }.each do |name, table|
-        next if name == input[:missing]&.to_sym
-
-        Legion::Data::Model::Apollo.const_set(name, Class.new(Sequel::Model(db[table])))
       end
       if input[:process_identity]
         Legion.const_set(:Identity, Module.new) unless defined?(Legion::Identity)
@@ -92,22 +31,25 @@ RSpec.describe 'Apollo ingest transaction' do
         existing = input[:existing]
         unless input[:legacy]
           embedding = ApolloSpecEmbedding.result
-          existing = existing.merge(embedding: ::JSON.generate(embedding[:vector]),
+          existing = existing.merge(embedding: Legion::JSON.dump(embedding[:vector]),
                                     embedding_space_id: embedding[:embedding_provenance][:space_id],
                                     embedding_dimensions: embedding[:dimensions],
-                                    embedding_provenance: ::JSON.generate(embedding[:embedding_provenance]))
+                                    embedding_provenance: Legion::JSON.dump(embedding[:embedding_provenance]))
         end
-        db[:apollo_entries].insert(existing)
+        Legion::Data::Model::Apollo::Entry.insert(existing)
       end
-      before = db[:apollo_entries].all
+      before = Legion::Data::Model::Apollo::Entry.all.map(&:values)
       runner = Legion::Extensions::Apollo::Runners::Knowledge
+      missing = input[:missing]&.to_sym
+      hidden_model = Legion::Data::Model::Apollo.send(:remove_const, missing) if missing
       result = runner.handle_ingest(
         content: input[:content], content_type: :fact, source_agent: input[:source_agent], embedding: nil, **input.fetch(:options, {})
       )
-      state = { result: result, entries: db[:apollo_entries].count,
-                expertise: db[:apollo_expertise].count, access_logs: db[:apollo_access_log].count,
-                records: db[:apollo_entries].order(:id).all, before: before, generated: generated }
-      puts "APOLLO_RESULT=#{::JSON.generate(state)}"
+      Legion::Data::Model::Apollo.const_set(missing, hidden_model) if missing
+      state = { result: result, entries: Legion::Data::Model::Apollo::Entry.count,
+                expertise: Legion::Data::Model::Apollo::Expertise.count, access_logs: Legion::Data::Model::Apollo::AccessLog.count,
+                records: Legion::Data::Model::Apollo::Entry.order(:id).all.map(&:values), before: before, generated: generated }
+      puts "APOLLO_RESULT=#{Legion::JSON.dump(state)}"
     RUBY
   end
 
@@ -115,7 +57,7 @@ RSpec.describe 'Apollo ingest transaction' do
     stdout, stderr, status = Open3.capture3(
       RbConfig.ruby, '-Ilib', '-Ispec', '-e', ingest_script,
       chdir:      File.expand_path('../../../../..', __dir__),
-      stdin_data: JSON.generate({ content: content, source_agent: source_agent, missing: missing }.merge(options))
+      stdin_data: Legion::JSON.dump({ content: content, source_agent: source_agent, missing: missing }.merge(options))
     )
     marker = 'APOLLO_RESULT='
     raise "Ingest transaction process failed: #{stderr}\n#{stdout}" unless status.success? && stdout.include?(marker)
@@ -229,8 +171,8 @@ RSpec.describe 'Apollo ingest transaction' do
     expect(repaired[:result]).to include(success: true, entry_id: 7, deduped: true)
     expect(repaired).to include(entries: 1, expertise: 0, access_logs: 0,
                                 generated: [{ text: 'legacy duplicate', task: 'document' }])
-    expect(JSON.parse(repaired[:records].first[:embedding])).to eq([1.0, 0.0])
-    expect(JSON.parse(repaired[:records].first[:embedding_provenance], symbolize_names: true))
+    expect(Legion::JSON.load(repaired[:records].first[:embedding])).to eq([1.0, 0.0])
+    expect(Legion::JSON.load(repaired[:records].first[:embedding_provenance]))
       .to eq(ApolloSpecEmbedding.result[:embedding_provenance])
     expect(failed[:result]).to include(success: false, error: 'embedding provider unavailable')
     expect(failed[:records]).to eq(failed[:before])

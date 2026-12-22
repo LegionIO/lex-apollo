@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require 'legion/extensions/actors/subscription'
 require 'legion/extensions/apollo/runners/gas'
 require 'legion/extensions/apollo/transport/subscription_delivery'
 
@@ -10,6 +9,8 @@ module Legion
       module Actor
         class GasSubscriber < Legion::Extensions::Actors::Subscription
           include Legion::Extensions::Apollo::Transport::SubscriptionDelivery
+
+          check_subtask false
 
           def prepare
             return unless settings[:gas][:enabled] == true
@@ -25,8 +26,6 @@ module Legion
 
           def runner_class    = Legion::Extensions::Apollo::Runners::Gas
           def runner_function = 'process'
-          def check_subtask?  = false
-          def generate_task?  = false
         end
       end
     end

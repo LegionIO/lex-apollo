@@ -4,54 +4,21 @@ require 'sequel'
 require 'spec_helper'
 require 'legion/extensions/apollo/helpers/graph_query'
 
-RSpec.describe Legion::Extensions::Apollo::Helpers::GraphQuery do
+RSpec.describe Legion::Extensions::Apollo::Helpers::GraphQuery, :apollo_database do
   let(:host) { Object.new.extend(described_class) }
-  let(:db) { Sequel.sqlite }
-
-  before do
-    db.create_table(:apollo_entries) do
-      primary_key :id
-      String :content
-      String :content_type
-      Float :confidence
-      String :tags
-      String :source_agent
-      String :status
-      String :access_scope
-      Integer :identity_principal_id
-      Integer :identity_id
-    end
-    db.create_table(:apollo_relations) do
-      Integer :from_entry_id
-      Integer :to_entry_id
-      String :relation_type
-      Float :weight
-    end
-    db.create_table(:identities) do
-      primary_key :id
-      Integer :principal_id
-    end
-    db.create_table(:identity_group_memberships) do
-      Integer :principal_id
-      Integer :group_id
-    end
-  end
-
-  after { db.disconnect }
 
   def entry(**attributes)
-    db[:apollo_entries].insert({ content: 'node', content_type: 'fact', confidence: 0.9,
+    Legion::Data::Model::Apollo::Entry.insert({ content: 'node', content_type: 'fact', confidence: 0.9,
                                  status: 'confirmed', access_scope: 'global', tags: '[]' }.merge(attributes))
   end
 
   def relation(from:, to:, weight: 1.0, type: 'supports', **)
-    db[:apollo_relations].insert(from_entry_id: from, to_entry_id: to, weight: weight, relation_type: type)
+    Legion::Data::Model::Apollo::Relation.insert(from_entry_id: from, to_entry_id: to, weight: weight, relation_type: type)
   end
 
   def traverse(entry_id:, depth: 3, relation_types: nil, requesting_principal_id: 11, **)
-    sql = host.send(:graph_build_traversal_sql, relation_types: relation_types, requesting_principal_id: requesting_principal_id)
-    db.fetch(sql, entry_id: entry_id, depth: depth, relation_types: relation_types,
-                  requesting_principal_id: requesting_principal_id, spread_factor: 0.6, min_activation: 0.01).all
+    host.send(:graph_traverse, entry_id: entry_id, depth: depth, relation_types: relation_types,
+                              requesting_principal_id: requesting_principal_id, spread_factor: 0.6, min_activation: 0.01).map(&:values)
   end
 
   it 'keeps the maximum activation per native id across paths and bounded cycles' do
@@ -87,6 +54,30 @@ RSpec.describe Legion::Extensions::Apollo::Helpers::GraphQuery do
     expect(traverse(entry_id: private_bridge)).to eq([])
     expect(traverse(entry_id: archived_bridge)).to eq([])
     expect(traverse(entry_id: seed, requesting_principal_id: 0).map { |row| row[:id] }).to eq([seed])
+  end
+
+  it 'keeps legacy GAIA rows out of seeds and traversal bridges even when marked global' do
+    seed = entry
+    bridge = entry(tags: '["bond","attachment"]')
+    target = entry
+    hidden_context = entry(source_context: Legion::JSON.dump({ nested: { gaia_private: true } }))
+    relation(from: seed, to: hidden_context)
+    relation(from: hidden_context, to: target)
+    relation(from: seed, to: bridge)
+    relation(from: bridge, to: target)
+
+    expect(traverse(entry_id: seed).map { |node| node[:id] }).to eq([seed])
+    expect(traverse(entry_id: bridge, requesting_principal_id: nil)).to be_empty
+  end
+
+  it 'hides normalized owner digests without hiding similarly sized technical tags' do
+    seed = entry
+    hidden = entry(tags: Legion::JSON.dump(["i#{'b' * 62}"]))
+    visible = entry(tags: Legion::JSON.dump(["i#{'x' * 62}"]))
+    relation(from: seed, to: hidden)
+    relation(from: seed, to: visible)
+
+    expect(traverse(entry_id: seed).map { |node| node[:id] }).to eq([seed, visible])
   end
 
   it 'uses the shortest depth to break equal-activation ties and restricts edge types' do

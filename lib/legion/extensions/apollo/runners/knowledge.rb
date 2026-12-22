@@ -1,12 +1,14 @@
 # frozen_string_literal: true
 
+require 'legion/data'
 require 'legion/json'
 require 'legion/settings'
 require 'legion/logging/helper'
 require 'legion/extensions/apollo/helpers/search_inputs'
 require 'legion/extensions/apollo/helpers/confidence'
-require 'legion/extensions/apollo/helpers/data_models'
 require 'legion/extensions/apollo/helpers/embedding'
+require 'legion/extensions/apollo/helpers/graph_query'
+require 'legion/extensions/apollo/helpers/similarity'
 require 'legion/extensions/apollo/helpers/storage'
 require 'legion/extensions/apollo/helpers/tag_normalizer'
 require 'legion/extensions/apollo/runners/contradictions'
@@ -17,16 +19,15 @@ module Legion
     module Apollo
       module Runners
         module Knowledge
+          include Legion::Data::Helper
           include Legion::Logging::Helper
-          include Legion::JSON::Helper
           include Legion::Settings::Helper
-          extend Legion::Extensions::Apollo::Helpers::DataModels
-          extend Legion::Extensions::Apollo::Helpers::Confidence
-          extend Legion::Extensions::Apollo::Helpers::TagNormalizer
-          extend Legion::Extensions::Apollo::Helpers::Storage
-          extend Legion::Extensions::Apollo::Helpers::Embedding
-          extend Legion::Extensions::Apollo::Helpers::Similarity
-          extend Legion::Extensions::Apollo::Helpers::GraphQuery
+          include Legion::Extensions::Apollo::Helpers::Confidence
+          include Legion::Extensions::Apollo::Helpers::TagNormalizer
+          include Legion::Extensions::Apollo::Helpers::Storage
+          include Legion::Extensions::Apollo::Helpers::Embedding
+          include Legion::Extensions::Apollo::Helpers::Similarity
+          include Legion::Extensions::Apollo::Helpers::GraphQuery
           extend self
 
           CONTENT_TYPE_ALIASES = {
@@ -36,7 +37,6 @@ module Legion
             link: :association, relation: :association, connection: :association,
             inference: :association, implication: :association
           }.freeze
-          DEFAULT_QUERY_STATUS = [:confirmed].freeze
           UNSET = Object.new.freeze
 
           # Standalone Apollo clients can load the runners without the LegionIO host.
@@ -59,13 +59,18 @@ module Legion
                        inputs:           inputs.schema(field: :query, required: false, skip: { type: 'boolean' })
           end
 
-          def store_knowledge(content:, content_type:, tags: [], source_agent: nil, context: {}, **)
-            content_type = knowledge_normalize_content_type(content_type)
-            log.debug("Apollo Knowledge.store_knowledge content_type=#{content_type} tags=#{Array(tags).size} source_agent=#{source_agent || 'nil'} data_available=#{!data_model_entry.nil?}") # rubocop:disable Layout/LineLength
+          def store_knowledge(content:, content_type:, tags: [], source_agent: nil, context: {}, **options)
+            return entry_rejection if entry_restricted?(payload: options.merge(tags: tags, context: context, content: content))
 
-            unless data_model_entry.nil?
+            content_type = knowledge_normalize_content_type(content_type)
+            log.debug("Apollo Knowledge.store_knowledge content_type=#{content_type} tags=#{Array(tags).size} source_agent=#{source_agent || 'nil'}")
+
+            # The loader records required files even when the optional Apollo
+            # tables are absent. Loaded model constants also survive shutdown.
+            # Check both the live global connection flag and the specific model.
+            if data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry)
               return handle_ingest(content: content, content_type: content_type,
-                                   tags: Array(tags), source_agent: source_agent, context: context, **)
+                                   tags: Array(tags), source_agent: source_agent, context: context, **options)
             end
 
             {
@@ -78,12 +83,16 @@ module Legion
             }
           end
 
-          def query_knowledge(query:, limit: settings[:query][:default_limit], min_confidence: settings[:query][:default_min_confidence], status: %i[confirmed candidate], tags: nil, **) # rubocop:disable Layout/LineLength
+          def query_knowledge(query:, limit: settings[:query][:default_limit],
+                              min_confidence: settings[:query][:default_min_confidence],
+                              status: settings[:query][:retrieval_statuses], tags: nil, **options)
+            return entry_rejection if entry_restricted?(payload: options.merge(tags: tags, query: query))
+
             limit = Legion::Extensions::Apollo::Helpers::SearchInputs.normalize_limit(value: limit)
-            log.debug("Apollo Knowledge.query_knowledge query_length=#{query.to_s.length} limit=#{limit} statuses=#{Array(status).join(',')} tags=#{Array(tags).size} data_available=#{!data_model_entry.nil?}") # rubocop:disable Layout/LineLength
-            unless data_model_entry.nil?
+            log.debug("Apollo Knowledge.query_knowledge query_length=#{query.to_s.length} limit=#{limit} statuses=#{Array(status).join(',')} tags=#{Array(tags).size}") # rubocop:disable Layout/LineLength
+            if data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry)
               return handle_query(query: query, limit: limit, min_confidence: min_confidence,
-                                  status: status, tags: tags, **)
+                                  status: status, tags: tags, **options)
             end
 
             {
@@ -91,14 +100,19 @@ module Legion
               query:          query,
               limit:          limit,
               min_confidence: min_confidence,
-              status:         Array(status),
+              status:         Array(status).dup,
               tags:           tags
             }
           end
 
-          def related_entries(entry_id:, relation_types: nil, depth: settings[:graph][:default_depth], **)
-            log.debug("Apollo Knowledge.related_entries entry_id=#{entry_id} depth=#{depth} relation_types=#{Array(relation_types).join(',')} data_available=#{!data_model_entry.nil?}") # rubocop:disable Layout/LineLength
-            return handle_traverse(entry_id: entry_id, depth: depth, relation_types: relation_types, **) unless data_model_entry.nil?
+          def related_entries(entry_id:, relation_types: nil,
+                              depth: settings[:graph][:default_depth], **options)
+            return entry_rejection if entry_restricted?(payload: options)
+
+            log.debug("Apollo Knowledge.related_entries entry_id=#{entry_id} depth=#{depth} relation_types=#{Array(relation_types).join(',')}")
+            if data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry)
+              return handle_traverse(entry_id: entry_id, depth: depth, relation_types: relation_types, **options)
+            end
 
             {
               action:         :traverse,
@@ -109,16 +123,12 @@ module Legion
           end
 
           def deprecate_entry(entry_id:, reason:, requesting_principal_id: nil, **)
-            return { action: :deprecate, entry_id: entry_id, reason: reason } if data_model_entry.nil?
+            return { action: :deprecate, entry_id: entry_id, reason: reason } unless data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry)
 
-            entry_model = data_model_entry
             requesting_principal_id = knowledge_resolve_requesting_principal_id(requesting_principal_id)
-            entry_model.db.transaction do
-              entries = entry_model.for_update
-              if requesting_principal_id
-                entries = entries.where(Sequel.lit(graph_access_scope_sql(global_only: requesting_principal_id.zero?),
-                                                   requesting_principal_id: requesting_principal_id))
-              end
+            Legion::Data::Model::Apollo::Entry.db.transaction do
+              entries = Legion::Data::Model::Apollo::Entry.for_update
+              entries = entries.where(entry_access_scope(requesting_principal_id: requesting_principal_id)) if requesting_principal_id
               entry = entries.with_pk(entry_id)
               next({ success: false, error: 'entry_not_found', entry_id: entry_id }) unless entry
 
@@ -144,16 +154,19 @@ module Legion
                             source_provider: nil, source_model: nil, source_channel: nil, knowledge_domain: nil,
                             submitted_by: nil, submitted_from: nil, content_hash: nil, context: {},
                             skip: false, access_scope: 'global', embedding: nil, embedding_provenance: nil,
-                            identity_principal_id: UNSET, identity_id: UNSET, identity_canonical_name: UNSET, **)
+                            identity_principal_id: Legion::Extensions::Apollo::Runners::Knowledge::UNSET,
+                            identity_id: Legion::Extensions::Apollo::Runners::Knowledge::UNSET,
+                            identity_canonical_name: Legion::Extensions::Apollo::Runners::Knowledge::UNSET, **options)
             return { status: :skipped } if skip
+
+            input = options.merge(tags: tags, content: content, access_scope: access_scope, source_channel: source_channel, context: context)
+            return entry_rejection if entry_restricted?(payload: input)
 
             identity = knowledge_resolve_process_identity(principal_id: identity_principal_id, identity_id: identity_id,
                                                           canonical_name: identity_canonical_name)
             access_scope = (access_scope || 'global').to_s
-            return { success: false, error: 'invalid_access_scope' } unless %w[global private team].include?(access_scope)
-            if access_scope != 'global' && !(identity[:principal_id].is_a?(Integer) && identity[:principal_id].positive?)
-              return { success: false, error: 'identity_required' }
-            end
+            ownership_error = knowledge_ownership_error(access_scope: access_scope, principal_id: identity[:principal_id])
+            return ownership_error if ownership_error
 
             content = knowledge_normalize_text_input(content)
             content_type = knowledge_normalize_content_type(content_type.nil? ? :observation : content_type)
@@ -165,6 +178,8 @@ module Legion
             existing = knowledge_active_duplicate_for_hash(content_hash: hash, access_scope: access_scope,
                                                            identity_principal_id: identity[:principal_id])
             if existing
+              return entry_rejection unless Legion::Data::Model::Apollo::Entry.where(entry_visibility).with_pk(existing.id)
+
               knowledge_refresh_duplicate_embedding(entry: existing)
               log.info("Apollo Knowledge.handle_ingest deduped entry_id=#{existing.id} source_agent=#{source_agent}")
               return { success: true, entry_id: existing.id, deduped: true }
@@ -193,19 +208,20 @@ module Legion
             { success: false, error: e.message }
           end
 
-          def handle_query(query:, limit: settings[:query][:default_limit], # rubocop:disable Metrics/ParameterLists
+          def handle_query(query:, # rubocop:disable Metrics/ParameterLists
+                           limit: settings[:query][:default_limit],
                            min_confidence: settings[:query][:default_min_confidence],
-                           status: UNSET, tags: nil, tag_match: :any, exclude_source_agents: [], domain: nil, agent_id: 'unknown',
-                           requesting_principal_id: nil, **)
-            return { success: false, error: 'apollo_data_not_available' } if data_model_entry.nil?
-            return { success: false, error: 'invalid_tag_match' } unless %w[any all].include?(tag_match.to_s)
+                           status: Legion::Extensions::Apollo::Runners::Knowledge::UNSET, tags: nil, tag_match: settings[:query][:tag_match],
+                           exclude_source_agents: [], domain: nil, agent_id: 'unknown',
+                           requesting_principal_id: nil, **options)
+            error = knowledge_query_error(options: options, query: query, tags: tags, tag_match: tag_match)
+            return error if error
 
             limit = Legion::Extensions::Apollo::Helpers::SearchInputs.normalize_limit(value: limit)
             requesting_principal_id = knowledge_resolve_requesting_principal_id(requesting_principal_id)
-            entry_model = data_model_entry
             query = knowledge_normalize_text_input(query)
-            status_defaulted = status.equal?(UNSET)
-            requested_status = status_defaulted ? DEFAULT_QUERY_STATUS : status
+            status_defaulted = status.equal?(Legion::Extensions::Apollo::Runners::Knowledge::UNSET)
+            requested_status = status_defaulted ? settings[:query][:semantic_statuses] : status
             log.debug("Apollo Knowledge.handle_query query_length=#{query.length} limit=#{limit} statuses=#{requested_status.inspect} status_defaulted=#{status_defaulted} domain=#{domain.inspect} agent_id=#{agent_id}") # rubocop:disable Layout/LineLength
             if knowledge_browse_query?(query)
               return knowledge_list_entries_chronologically(query: query, limit: limit, status: requested_status,
@@ -214,7 +230,7 @@ module Legion
                                                             tag_match: tag_match, exclude_source_agents: exclude_source_agents)
             end
 
-            if data_model_access_log.nil?
+            unless defined?(Legion::Data::Model::Apollo::AccessLog)
               log.warn('Apollo Knowledge.handle_query skipped: apollo_data_not_available missing=access_log')
               return { success: false, error: 'apollo_data_not_available' }
             end
@@ -227,12 +243,15 @@ module Legion
               tag_match: tag_match, exclude_source_agents: Array(exclude_source_agents).map(&:to_s),
               domain: domain&.to_s, requesting_principal_id: requesting_principal_id&.to_i
             }
-            entries = Legion::Extensions::Apollo::Runners::Search.semantic_search(
-              db: entry_model.db, embedding: embedding[:vector], provenance: embedding[:provenance], **query_options
-            ).fetch(:entries)
+            search = Legion::Extensions::Apollo::Runners::Search.semantic_search(
+              embedding: embedding[:vector], provenance: embedding[:provenance], **query_options
+            )
+            return search if search[:success] == false
+
+            entries = search.fetch(:entries)
 
             entries.each do |entry|
-              knowledge_boost_entry_after_query(entry_model, entry)
+              knowledge_boost_entry_after_query(entry: entry)
             end
 
             knowledge_record_query_access(entry_id: entries.first[:id], agent_id: agent_id) if entries.any?
@@ -246,11 +265,15 @@ module Legion
             { success: false, error: e.message }
           end
 
-          def handle_traverse(entry_id:, depth: settings[:graph][:default_depth], relation_types: nil,
-                              agent_id: 'unknown', requesting_principal_id: nil, **)
-            return { success: false, error: 'apollo_data_not_available' } if data_model_entry.nil?
+          def handle_traverse(entry_id:, depth: settings[:graph][:default_depth],
+                              relation_types: nil,
+                              agent_id: 'unknown', requesting_principal_id: nil, **options)
+            return entry_rejection if entry_restricted?(payload: options)
+            return { success: false, error: 'apollo_data_not_available' } unless data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry)
 
-            if agent_id != 'unknown' && data_model_access_log.nil?
+            return { success: false, error: 'apollo_data_not_available' } unless defined?(Legion::Data::Model::Apollo::Relation)
+
+            if agent_id != 'unknown' && !defined?(Legion::Data::Model::Apollo::AccessLog)
               log.warn('Apollo Knowledge.handle_traverse skipped: apollo_data_not_available missing=access_log')
               return { success: false, error: 'apollo_data_not_available' }
             end
@@ -263,16 +286,12 @@ module Legion
             end
 
             requesting_principal_id = knowledge_resolve_requesting_principal_id(requesting_principal_id)
-            sql = graph_build_traversal_sql(depth: depth, relation_types: relation_types,
-                                            requesting_principal_id: requesting_principal_id)
-            db = data_model_entry.db
-            entries = db.fetch(sql, entry_id: entry_id, depth: depth, relation_types: relation_types,
-                                   requesting_principal_id: requesting_principal_id,
-                                   spread_factor: settings[:graph][:spread_factor],
-                                   min_activation: settings[:graph][:min_activation]).all
+            entries = graph_traverse(entry_id: entry_id, depth: depth, relation_types: relation_types,
+                                     requesting_principal_id: requesting_principal_id, spread_factor: settings[:graph][:spread_factor],
+                                     min_activation: settings[:graph][:min_activation])
 
             if entries.any? && agent_id != 'unknown'
-              data_model_access_log.create(
+              Legion::Data::Model::Apollo::AccessLog.create(
                 entry_id: entry_id, agent_id: agent_id, action: 'query'
               )
             end
@@ -292,13 +311,11 @@ module Legion
           end
 
           def redistribute_knowledge(agent_id:, min_confidence: settings[:query][:redistribute_min_confidence], **)
-            return { success: false, error: 'apollo_data_not_available' } if data_model_entry.nil?
+            return { success: false, error: 'apollo_data_not_available' } unless data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry)
 
             log.debug("Apollo Knowledge.redistribute_knowledge agent_id=#{agent_id} min_confidence=#{min_confidence}")
-            entries = data_model_entry
-                      .where(source_agent: agent_id, status: 'confirmed')
-                      .where { confidence > min_confidence }
-                      .all
+            published = Legion::Data::Model::Apollo::Entry.where(source_agent: agent_id, status: 'confirmed', access_scope: 'global')
+            entries = published.where(entry_visibility).where { confidence > min_confidence }.all
 
             return { success: true, redistributed: 0 } if entries.empty?
 
@@ -307,17 +324,15 @@ module Legion
 
             redistributed = 0
             entries.each do |entry|
-              if store
-                tags = storage_deserialize_tags(tags: entry.tags)
-                trace = Legion::Extensions::Agentic::Memory::Trace::Helpers::Trace.new_trace(
-                  type:            :semantic,
-                  content_payload: { content: entry.content, source_agent: agent_id,
-                                     content_type: entry.content_type, tags: tags },
-                  strength:        entry.confidence.to_f,
-                  domain_tag:      tags.first || 'general'
-                )
-                store.store(trace)
-              end
+              tags = storage_deserialize_tags(tags: entry.tags)
+              trace = Legion::Extensions::Agentic::Memory::Trace::Helpers::Trace.new_trace(
+                type:            :semantic,
+                content_payload: { content: entry.content, source_agent: agent_id,
+                                   content_type: entry.content_type, tags: tags },
+                strength:        entry.confidence.to_f,
+                domain_tag:      tags.first || 'general'
+              )
+              store.store(trace)
               redistributed += 1
             end
 
@@ -328,14 +343,16 @@ module Legion
             { success: false, error: e.message }
           end
 
-          def retrieve_relevant(query: nil, limit: settings[:query][:retrieval_limit], # rubocop:disable Metrics/ParameterLists
+          def retrieve_relevant(query: nil, # rubocop:disable Metrics/ParameterLists
+                                limit: settings[:query][:retrieval_limit],
                                 min_confidence: settings[:query][:default_min_confidence],
-                                status: %i[confirmed candidate], tags: nil, tag_match: :any, exclude_source_agents: [], domain: nil,
-                                skip: false, requesting_principal_id: nil, **)
+                                status: settings[:query][:retrieval_statuses], tags: nil, tag_match: settings[:query][:tag_match],
+                                exclude_source_agents: [], domain: nil,
+                                skip: false, requesting_principal_id: nil, **options)
             return { status: :skipped } if skip
 
-            return { success: false, error: 'apollo_data_not_available' } if data_model_entry.nil?
-            return { success: false, error: 'invalid_tag_match' } unless %w[any all].include?(tag_match.to_s)
+            error = knowledge_query_error(options: options, query: query, tags: tags, tag_match: tag_match)
+            return error if error
 
             limit = Legion::Extensions::Apollo::Helpers::SearchInputs.normalize_limit(value: limit)
             requesting_principal_id = knowledge_resolve_requesting_principal_id(requesting_principal_id)
@@ -351,13 +368,15 @@ module Legion
               tag_match: tag_match, exclude_source_agents: Array(exclude_source_agents).map(&:to_s),
               domain: domain&.to_s, requesting_principal_id: requesting_principal_id&.to_i
             }
-            entries = Legion::Extensions::Apollo::Runners::Search.semantic_search(
-              db: data_model_entry.db,
+            search = Legion::Extensions::Apollo::Runners::Search.semantic_search(
               embedding: embedding[:vector], provenance: embedding[:provenance], **query_options
-            ).fetch(:entries)
+            )
+            return search if search[:success] == false
+
+            entries = search.fetch(:entries)
 
             entries.each do |entry|
-              data_model_entry.where(id: entry[:id]).update(
+              Legion::Data::Model::Apollo::Entry.where(id: entry[:id]).update(
                 confidence: confidence_apply_retrieval_boost(confidence: entry[:confidence]),
                 updated_at: Time.now
               )
@@ -373,22 +392,19 @@ module Legion
           end
 
           def prepare_mesh_export(target_domain:, min_confidence: settings[:query][:mesh_export_min_confidence], limit: settings[:query][:mesh_export_limit], **) # rubocop:disable Layout/LineLength
-            return { success: false, error: 'apollo_data_not_available' } unless Legion::Data.connection
+            return { success: false, error: 'apollo_data_not_available' } unless data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry)
 
             log.debug("Apollo Knowledge.prepare_mesh_export target_domain=#{target_domain} min_confidence=#{min_confidence} limit=#{limit}")
-            conn = Legion::Data.connection
-            allowed = knowledge_allowed_domains_for(target_domain)
+            allowed = settings[:domain_isolation][target_domain.to_sym]
 
-            dataset = conn[:apollo_entries]
+            entries = Legion::Data::Model::Apollo::Entry
                       .where(status: 'confirmed', access_scope: 'global')
                       .where { confidence >= min_confidence }
                       .limit(limit)
 
-            dataset = dataset.where(knowledge_domain: allowed) unless allowed == :all
+            entries = entries.where(knowledge_domain: Array(allowed)) unless allowed.nil? || allowed.to_s == 'all'
 
-            entries = dataset.all
-
-            formatted = entries.map do |entry|
+            formatted = entries.where(entry_visibility).all.map do |entry|
               { id: entry[:id], content: entry[:content], content_type: entry[:content_type],
                 confidence: entry[:confidence], knowledge_domain: entry[:knowledge_domain],
                 tags: storage_deserialize_tags(tags: entry[:tags]), source_agent: entry[:source_agent] }
@@ -402,30 +418,21 @@ module Legion
           end
 
           def handle_erasure_request(agent_id:, **)
-            return { deleted: 0, redacted: 0, error: 'apollo_data_not_available' } unless Legion::Data.connection
+            unless data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry)
+              return { deleted: 0, redacted: 0, error: 'apollo_data_not_available' }
+            end
 
             log.warn("Apollo Knowledge.handle_erasure_request agent_id=#{agent_id}")
-            conn = Legion::Data.connection
 
-            # Delete entries solely from dead agent (not confirmed by others)
-            deleted = conn[:apollo_entries]
-                      .where(source_agent: agent_id)
-                      .exclude(status: 'confirmed')
-                      .delete
+            Legion::Data::Model::Apollo::Entry.db.transaction do
+              deleted = Legion::Data::Model::Apollo::Entry.where(source_agent: agent_id).exclude(status: 'confirmed').delete
+              redacted = Legion::Data::Model::Apollo::Entry.where(source_agent: agent_id, status: 'confirmed')
+                                                           .update(source_agent: 'redacted', source_provider: nil, source_channel: nil,
+                                                                   identity_principal_id: nil, identity_id: nil, identity_canonical_name: nil)
 
-            redacted = conn[:apollo_entries]
-                       .where(source_agent: agent_id, status: 'confirmed')
-                       .update(
-                         source_agent:            'redacted',
-                         source_provider:         nil,
-                         source_channel:          nil,
-                         identity_principal_id:   nil,
-                         identity_id:             nil,
-                         identity_canonical_name: nil
-                       )
-
-            { deleted: deleted, redacted: redacted, agent_id: agent_id }
-              .tap { |result| log.info("Apollo Knowledge.handle_erasure_request deleted=#{result[:deleted]} redacted=#{result[:redacted]} agent_id=#{agent_id}") } # rubocop:disable Layout/LineLength
+              log.info("Apollo Knowledge.handle_erasure_request deleted=#{deleted} redacted=#{redacted} agent_id=#{agent_id}")
+              { deleted: deleted, redacted: redacted, agent_id: agent_id }
+            end
           rescue Sequel::Error => e
             handle_exception(e, level: :error, operation: 'apollo.knowledge.handle_erasure_request')
             { deleted: 0, redacted: 0, error: e.message }
@@ -433,8 +440,27 @@ module Legion
 
           private
 
+          def knowledge_ownership_error(access_scope:, principal_id:, **)
+            return { success: false, error: 'invalid_access_scope' } unless %w[global private team].include?(access_scope)
+            return if access_scope == 'global' || (principal_id.is_a?(Integer) && principal_id.positive?)
+
+            { success: false, error: 'identity_required' }
+          end
+
+          def knowledge_query_error(options:, query:, tags:, tag_match:, **)
+            return entry_rejection if entry_restricted?(payload: options.merge(tags: tags, query: query))
+            return { success: false, error: 'apollo_data_not_available' } unless data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry)
+            return if %w[any all].include?(tag_match.to_s)
+
+            { success: false, error: 'invalid_tag_match' }
+          end
+
           def knowledge_persist_ingest(content:, content_type:, context:, metadata:, content_hash:, embedding:, provenance:, **)
-            data_model_entry.db.transaction do
+            # Embedding generation runs outside the transaction and can outlive
+            # the global data connection.
+            raise Sequel::Error, 'apollo_data_not_available' unless data_connected? == true
+
+            Legion::Data::Model::Apollo::Entry.db.transaction do
               corroborated, existing_id = knowledge_find_corroboration(
                 embedding: embedding, provenance: provenance, content_type: content_type, metadata: metadata
               )
@@ -446,8 +472,8 @@ module Legion
               end
               raise Sequel::Error, 'entry_persistence_failed' unless existing_id
 
-              knowledge_upsert_expertise(source_agent: metadata[:source_agent], domain: metadata[:domain])
-              data_model_access_log.create(
+              knowledge_record_expertise(source_agent: metadata[:source_agent], domain: metadata[:domain])
+              Legion::Data::Model::Apollo::AccessLog.create(
                 entry_id: existing_id, agent_id: metadata[:source_agent], action: 'ingest'
               )
               { success: true, entry_id: existing_id, status: corroborated ? 'corroborated' : 'candidate',
@@ -464,9 +490,10 @@ module Legion
             end
 
             missing = []
-            missing << 'entry' if data_model_entry.nil?
-            missing << 'expertise' if data_model_expertise.nil?
-            missing << 'access_log' if data_model_access_log.nil?
+            missing << 'connection' unless data_connected? == true
+            missing << 'entry' unless defined?(Legion::Data::Model::Apollo::Entry)
+            missing << 'expertise' unless defined?(Legion::Data::Model::Apollo::Expertise)
+            missing << 'access_log' unless defined?(Legion::Data::Model::Apollo::AccessLog)
             return nil if missing.empty?
 
             log.warn('[apollo][handle_ingest] early-return: apollo_data_not_available ' \
@@ -476,18 +503,20 @@ module Legion
 
           def knowledge_normalize_content_type(raw)
             sym = raw.to_s.delete_prefix(':').gsub(%r{[/\s]}, '_').strip.downcase.to_sym
-            sym = CONTENT_TYPE_ALIASES.fetch(sym, sym)
+            sym = Legion::Extensions::Apollo::Runners::Knowledge::CONTENT_TYPE_ALIASES.fetch(sym, sym)
             Legion::Extensions::Apollo::Helpers::Confidence::CONTENT_TYPES.include?(sym) ? sym : :observation
           end
 
           def knowledge_normalize_text_input(value)
-            result = if defined?(Legion::Apollo) && Legion::Apollo.respond_to?(:normalize_text_input, true)
-                       Legion::Apollo.send(:normalize_text_input, value)
-                     else
-                       value.to_s
-                     end
-
-            knowledge_sanitize_for_postgres(result)
+            text = case value
+                   when Array then value.map { |part| knowledge_normalize_text_input(part).strip }.reject(&:empty?).join("\n")
+                   when Hash
+                     fields = value.transform_keys(&:to_sym)
+                     key = %i[text content query prompt message input value summary].find { |name| fields.key?(name) }
+                     knowledge_normalize_text_input(key ? fields[key] : fields.values)
+                   else value.to_s
+                   end
+            knowledge_sanitize_for_postgres(text)
           end
 
           def knowledge_sanitize_for_postgres(value)
@@ -510,13 +539,12 @@ module Legion
           def knowledge_active_duplicate_for_hash(content_hash:, access_scope: nil, identity_principal_id: nil, **)
             return nil unless content_hash
 
-            dataset = data_model_entry
-                      .where(content_hash: content_hash, access_scope: access_scope)
-                      .exclude(status: 'archived')
+            entries = Legion::Data::Model::Apollo::Entry.where(content_hash: content_hash, access_scope: access_scope)
+                                                        .exclude(status: 'archived')
 
-            dataset = dataset.where(identity_principal_id: identity_principal_id) if access_scope != 'global'
+            entries = entries.where(identity_principal_id: identity_principal_id) if access_scope != 'global'
 
-            existing = dataset.first
+            existing = entries.first
             log.debug("Apollo Knowledge.active_duplicate_for_hash matched entry_id=#{existing.id}") if existing
             existing
           end
@@ -527,14 +555,15 @@ module Legion
             updates = { confidence: [entry.confidence + settings[:confidence][:retrieval_boost], 1.0].min, updated_at: Time.now }
             unless embedding_valid?(vector: vector, provenance: provenance, task: :document)
               document = Legion::Extensions::Apollo::Runners::Embedding.generate(text: entry.content, task: :document)
-              db = data_model_entry.db
               updates.merge!(
-                embedding: storage_serialize_embedding(db: db, vector: document[:vector]),
-                embedding_provenance: storage_serialize_provenance(db: db, provenance: document[:provenance]),
+                embedding: storage_serialize_embedding(vector: document[:vector]),
+                embedding_provenance: storage_serialize_provenance(provenance: document[:provenance]),
                 embedding_space_id: document[:provenance][:space_id], embedding_dimensions: document[:vector].length
               )
             end
-            data_model_entry.db.transaction { entry.update(updates) }
+            raise Sequel::Error, 'apollo_data_not_available' unless data_connected? == true
+
+            Legion::Data::Model::Apollo::Entry.db.transaction { entry.update(updates) }
           end
 
           def knowledge_ingest_metadata(tags:, knowledge_domain:, source_agent:, source_provider:, source_channel:, # rubocop:disable Metrics/ParameterLists
@@ -557,17 +586,16 @@ module Legion
           end
 
           def knowledge_create_candidate_entry(content:, content_type:, context:, metadata:, content_hash:, embedding:, provenance:, **)
-            entry_model = data_model_entry
-            new_entry = entry_model.db.transaction(savepoint: true) do
-              entry_model.create(
+            new_entry = Legion::Data::Model::Apollo::Entry.db.transaction(savepoint: true) do
+              Legion::Data::Model::Apollo::Entry.create(
                 content:                 content,
                 content_type:            content_type,
                 confidence:              settings[:confidence][:initial],
                 source_agent:            metadata[:source_agent],
                 source_provider:         metadata[:source_provider],
                 source_channel:          metadata[:source_channel],
-                source_context:          json_dump(context.is_a?(Hash) ? context : {}),
-                tags:                    storage_serialize_tags(db: entry_model.db, tags: metadata[:tags]),
+                source_context:          Legion::JSON.dump(context.is_a?(Hash) ? context : {}),
+                tags:                    storage_serialize_tags(tags: metadata[:tags]),
                 status:                  'candidate',
                 knowledge_domain:        metadata[:domain],
                 submitted_by:            metadata[:submitted_by],
@@ -577,8 +605,8 @@ module Legion
                 identity_principal_id:   metadata[:identity_principal_id],
                 identity_id:             metadata[:identity_id],
                 identity_canonical_name: metadata[:identity_canonical_name],
-                embedding:               storage_serialize_embedding(db: entry_model.db, vector: embedding),
-                embedding_provenance:    storage_serialize_provenance(db: entry_model.db, provenance: provenance),
+                embedding:               storage_serialize_embedding(vector: embedding),
+                embedding_provenance:    storage_serialize_provenance(provenance: provenance),
                 embedding_space_id:      provenance[:space_id],
                 embedding_dimensions:    embedding.length
               )
@@ -586,47 +614,40 @@ module Legion
             log.info("Apollo Knowledge.handle_ingest created entry_id=#{new_entry.id} status=candidate domain=#{metadata[:domain]} source_agent=#{metadata[:source_agent]} access_scope=#{metadata[:access_scope]}") # rubocop:disable Layout/LineLength
             new_entry.id
           rescue Sequel::UniqueConstraintViolation => e
-            winner_scope = entry_model.where(content_hash: content_hash, access_scope: metadata[:access_scope]).exclude(status: 'archived')
+            winner_scope = Legion::Data::Model::Apollo::Entry.where(content_hash: content_hash,
+                                                                    access_scope: metadata[:access_scope]).exclude(status: 'archived')
             winner_scope = winner_scope.where(identity_principal_id: metadata[:identity_principal_id]) if metadata[:access_scope] != 'global'
-            winner = winner_scope.first
-            if winner
-              log.warn("Apollo Knowledge.create_candidate_entry race_dedup entry_id=#{winner.id} content_hash=#{content_hash} error=#{e.message}")
-              return winner.id
-            end
+            winner = winner_scope.where(entry_visibility).first
+            raise unless winner
 
-            handle_exception(e, level: :error, operation: 'apollo.knowledge.create_candidate_entry', content_hash: content_hash)
-            raise
+            handle_exception(e, level: :warn, operation: :apollo_duplicate_candidate)
+            winner.id
           end
 
           def knowledge_browse_query?(query)
-            query.to_s.strip.length < 3
+            text = query.to_s.strip
+            text.empty? || text.length < settings[:query][:min_semantic_chars]
           end
 
           def knowledge_list_entries_chronologically(query:, limit:, status:, status_defaulted:, tags:, domain:, # rubocop:disable Metrics/ParameterLists
-                                                     min_confidence:, requesting_principal_id: nil, tag_match: :any, exclude_source_agents: [], **)
+                                                     min_confidence:, tag_match:, requesting_principal_id: nil, exclude_source_agents: [], **)
             log.debug("Apollo Knowledge.list_entries_chronologically limit=#{limit} statuses=#{Array(status).join(',')} status_defaulted=#{status_defaulted} tags=#{Array(tags).size} domain=#{domain || 'nil'}") # rubocop:disable Layout/LineLength
-            dataset = data_model_entry.exclude(status: 'archived')
+            entries = Legion::Data::Model::Apollo::Entry.exclude(status: 'archived')
+                                                        .where(entry_visibility(requesting_principal_id: requesting_principal_id))
             requested = Array(status).map(&:to_s).reject(&:empty?)
-            dataset = dataset.where(status: requested) unless status_defaulted || requested.empty?
-            dataset = storage_filter_tags(dataset: dataset, tags: tags, tag_match: tag_match)
-            dataset = dataset.where { confidence >= min_confidence }
+            entries = entries.where(status: requested) unless status_defaulted || requested.empty?
+            entries = entries.where(storage_tag_filter(tags: tags, tag_match: tag_match)) unless Array(tags).empty?
+            entries = entries.where { confidence >= min_confidence }
             if Array(exclude_source_agents).any?
-              dataset = dataset.where(Sequel.lit('(source_agent IS NULL OR source_agent NOT IN ?)', Array(exclude_source_agents).map(&:to_s)))
+              entries = entries.where(Sequel.lit('(source_agent IS NULL OR source_agent NOT IN ?)', Array(exclude_source_agents).map(&:to_s)))
             end
-            dataset = dataset.where(knowledge_domain: domain) unless domain.to_s.empty?
+            entries = entries.where(knowledge_domain: domain) unless domain.to_s.empty?
 
-            if requesting_principal_id
-              dataset = dataset.where(
-                Sequel.lit(graph_access_scope_sql(global_only: requesting_principal_id.zero?),
-                           requesting_principal_id: requesting_principal_id.to_i)
-              )
+            formatted = entries.order(Sequel.desc(:created_at)).limit(limit).all.map do |entry|
+              knowledge_format_entry(entry: entry.values)
             end
-
-            entries = dataset.order(Sequel.desc(:created_at)).limit(limit).all.map do |entry|
-              knowledge_format_entry(entry: entry.is_a?(Hash) ? entry : entry.values)
-            end
-            log.info("Apollo Knowledge.list_entries_chronologically results=#{entries.size}")
-            { success: true, mode: :browse, query: query, entries: entries, count: entries.size }
+            log.info("Apollo Knowledge.list_entries_chronologically results=#{formatted.size}")
+            { success: true, mode: :browse, query: query, entries: formatted, count: formatted.size }
           rescue Sequel::Error => e
             handle_exception(e, level: :error, operation: 'apollo.knowledge.list_entries_chronologically')
             { success: false, error: e.message }
@@ -640,35 +661,25 @@ module Legion
           end
 
           def knowledge_record_query_access(entry_id:, agent_id:)
-            data_model_access_log.create(
+            Legion::Data::Model::Apollo::AccessLog.create(
               entry_id: entry_id, agent_id: agent_id, action: 'query'
             )
           end
 
-          def knowledge_boost_entry_after_query(entry_model, entry)
-            entry_model.where(id: entry[:id]).update(
+          def knowledge_boost_entry_after_query(entry:, **)
+            Legion::Data::Model::Apollo::Entry.where(id: entry[:id]).update(
               access_count: Sequel.expr(:access_count) + 1,
               confidence:   confidence_apply_retrieval_boost(confidence: entry[:confidence]),
               updated_at:   Time.now
             )
           end
 
-          def knowledge_allowed_domains_for(target_domain)
-            rules = settings[:domain_isolation]
-
-            allowed = rules[target_domain]
-            return :all if allowed == :all || allowed.nil?
-
-            Array(allowed)
-          end
-
           def knowledge_schedule_contradiction_detection(entry_id:, **)
             return unless settings[:contradiction][:enabled] == true
-            return if data_model_entry.nil?
 
             Legion::Extensions::Apollo::Runners::Contradictions.enqueue(entry_id: entry_id)
             log.debug("Apollo Knowledge.schedule_contradiction_detection enqueued entry_id=#{entry_id}")
-          rescue StandardError => e
+          rescue ThreadError => e
             handle_exception(e, level: :warn, operation: 'apollo.knowledge.schedule_contradiction_detection')
           end
 
@@ -680,13 +691,13 @@ module Legion
             source_channel = metadata[:source_channel]
             scan_limit = settings[:corroboration][:scan_limit]
             # Candidate evidence is retained for the bounded maintenance bootstrap scan.
-            existing = data_model_entry
+            existing = Legion::Data::Model::Apollo::Entry
                        .where(content_type: content_type, knowledge_domain: metadata[:domain],
                               access_scope: metadata[:access_scope], status: 'confirmed',
                               embedding_space_id: provenance[:space_id], embedding_dimensions: provenance[:dimensions])
                        .exclude(embedding: nil)
             existing = existing.where(identity_principal_id: metadata[:identity_principal_id]) if metadata[:access_scope] != 'global'
-            existing = existing.limit(scan_limit)
+            existing = existing.where(entry_visibility).limit(scan_limit)
 
             existing.each do |entry|
               stored_provenance = embedding_parse_provenance(value: entry[:embedding_provenance])
@@ -701,7 +712,7 @@ module Legion
               weight = knowledge_same_source_provider?(source_agent, entry) ? same_provider_wt : 1.0
 
               # Reject corroboration entirely if same channel (same data source)
-              if source_channel && entry.respond_to?(:source_channel)
+              if source_channel
                 existing_channel = entry.source_channel
                 weight = 0.0 if existing_channel && existing_channel == source_channel
               end
@@ -720,7 +731,7 @@ module Legion
           end
 
           def knowledge_same_source_provider?(submitting_agent, entry)
-            stored = entry.respond_to?(:source_provider) ? entry.source_provider : nil
+            stored = entry.source_provider
             return false if stored.nil? || stored.to_s.empty? || stored.to_s == 'unknown'
 
             knowledge_derive_provider_from_agent(submitting_agent) == stored.to_s
@@ -733,14 +744,14 @@ module Legion
             %w[claude openai gemini human system].include?(provider) ? provider : 'unknown'
           end
 
-          def knowledge_upsert_expertise(source_agent:, domain:)
-            log.debug("Apollo Knowledge.upsert_expertise source_agent=#{source_agent} domain=#{domain}")
-            expertise = data_model_expertise
+          def knowledge_record_expertise(source_agent:, domain:, **)
+            log.debug("Apollo Knowledge.record_expertise source_agent=#{source_agent} domain=#{domain}")
+            expertise = Legion::Data::Model::Apollo::Expertise
                         .where(agent_id: source_agent, domain: domain).first
             if expertise
               expertise.update(entry_count: expertise.entry_count + 1, last_active_at: Time.now)
             else
-              data_model_expertise.create(
+              Legion::Data::Model::Apollo::Expertise.create(
                 agent_id: source_agent, domain: domain,
                 proficiency: settings[:expertise][:initial_proficiency],
                 entry_count: 1, last_active_at: Time.now
@@ -748,11 +759,13 @@ module Legion
             end
           end
 
-          def knowledge_resolve_process_identity(principal_id: UNSET, identity_id: UNSET, canonical_name: UNSET, **)
-            unless principal_id.equal?(UNSET)
+          def knowledge_resolve_process_identity(principal_id: Legion::Extensions::Apollo::Runners::Knowledge::UNSET,
+                                                 identity_id: Legion::Extensions::Apollo::Runners::Knowledge::UNSET,
+                                                 canonical_name: Legion::Extensions::Apollo::Runners::Knowledge::UNSET, **)
+            unless principal_id.equal?(Legion::Extensions::Apollo::Runners::Knowledge::UNSET)
               return { principal_id:   principal_id,
-                       identity_id:    identity_id.equal?(UNSET) ? nil : identity_id,
-                       canonical_name: canonical_name.equal?(UNSET) ? nil : canonical_name }
+                       identity_id:    identity_id.equal?(Legion::Extensions::Apollo::Runners::Knowledge::UNSET) ? nil : identity_id,
+                       canonical_name: canonical_name.equal?(Legion::Extensions::Apollo::Runners::Knowledge::UNSET) ? nil : canonical_name }
             end
             return { principal_id: nil, identity_id: nil, canonical_name: nil } unless defined?(Legion::Identity::Process)
 

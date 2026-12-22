@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.4.55] - 2026-12-21
+
+### Added
+- Rank approved local excerpts with `Legion::Extensions::Apollo::Helpers::ReferenceEvidence.reference_evidence`. The caller supplies the scope and matching block. A missing matcher produces no evidence.
+- Configure reference counts, rarity smoothing, visibility depth, writeback tag budgets, corroboration scans, re-embedding batches and departure severity under `extensions.apollo`. Reference and visibility ceilings still apply.
+- Configure query status filters, the minimum semantic search length, tag matching and ingestion limits, SQLite decay pages, contradiction confidence, the synthesis fact minimum and watchdog history under `extensions.apollo`.
+
+### Changed
+- Register Apollo defaults once with `legion-settings >= 1.4.5`. Hosted and standalone calls now use the framework's merged settings and request overlays. Report exceptions through `legion-logging >= 1.5.0`.
+- Use the canonical Apollo and Identity models in `legion-data >= 1.11.8` for service reads, writes and graph traversal. Semantic search uses the registered Entry model and no longer accepts a caller-selected database.
+- Require routed embedding provenance from `legion-llm >= 0.16.18`. CI now uses the published dependencies for all checks.
+- Delegate retry scheduling and reply confirmations to the host subscription and transport publisher. Preserve the original message ID and RPC routing on retry.
+- Validate all five search schemas in the standalone suite without installing the host. Exercise the real MCP adapter separately in `spec/fixtures/apollo_search_tools.rb`.
+- Report the original exception and operation through the framework. Keep audit failure responses generic and omit request data from logging context.
+- `Legion::Extensions::Apollo::GaiaIntegration.publish_insight` and `Legion::Extensions::Apollo::GaiaIntegration.publishable?` accept `insight:` and honor the configured confidence and novelty gates.
+- Share Apollo entry visibility rules across HTTP, broker messages, runner calls, research writeback and graph queries.
+- Reject wrapped evidence and legacy owner digests before ranking or delivery. Report private audit failures as `audit_processing_failed` without exposing their content.
+
+### Fixed
+- Require both an active global data connection and the operation's optional models. Retained model classes can no longer route requests into a disconnected database or leave the health endpoint reporting success.
+- Limit reads to verified ownership paths when identity or group membership models are unavailable.
+- Load Apollo defaults for standalone publication and client queries before extension startup. HTTP search, retrieval and traversal now respect the configured runner defaults.
+- Reject GAIA relationship snapshots and private partner context before shared ingestion, model calls, broker publication, and automatic research writeback.
+- Exclude legacy tracker tags and private source metadata from browsing, semantic ranking, every traversal hop, mesh redistribution, corroboration and document re-embedding. Reject inactive identity aliases and expired or stale team memberships.
+- Check canonical inference messages for private metadata before research writeback. Disabled writeback consumers skip preparation and activation.
+- Commit agent erasure and redaction together so a failed redaction rolls back the deletion.
+
 ## [0.4.54] - 2026-12-18
 
 ### Fixed

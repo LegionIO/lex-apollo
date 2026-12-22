@@ -3,34 +3,11 @@
 require 'spec_helper'
 require 'legion/extensions/apollo/runners/expertise'
 
-RSpec.describe Legion::Extensions::Apollo::Runners::Expertise do
+RSpec.describe Legion::Extensions::Apollo::Runners::Expertise, :apollo_database do
   let(:runner) { described_class }
-  let(:database) { Sequel.sqlite }
-  let(:entry_model) { Class.new(Sequel::Model(database[:apollo_entries])) }
-  let(:expertise_model) { Class.new(Sequel::Model(database[:apollo_expertise])) }
-
-  before do
-    allow(runner).to receive(:settings).and_return(Legion::Extensions::Apollo.settings)
-    database.create_table(:apollo_entries) do
-      primary_key :id
-      String :source_agent
-      String :knowledge_domain
-      String :tags
-      Float :confidence
-    end
-    database.create_table(:apollo_expertise) do
-      primary_key :id
-      String :agent_id
-      String :domain
-      Float :proficiency
-      Integer :entry_count
-      DateTime :last_active_at
-    end
-    stub_const('Legion::Data::Model::Apollo::Entry', entry_model)
-    stub_const('Legion::Data::Model::Apollo::Expertise', expertise_model)
-  end
-
-  after { database.disconnect }
+  let(:database) { Legion::Data::Model::Apollo::Entry.db }
+  let(:entry_model) { Legion::Data::Model::Apollo::Entry }
+  let(:expertise_model) { Legion::Data::Model::Apollo::Expertise }
 
   describe '#get_expertise' do
     it 'returns persisted expertise ordered by proficiency' do

@@ -1,45 +1,47 @@
 # frozen_string_literal: true
 
-require 'sinatra/base' unless defined?(Sinatra)
+require 'legion/data'
+require 'sinatra/base'
 require 'legion/logging'
 require 'legion/json'
-require 'legion/extensions/apollo/helpers/data_models'
+require 'legion/extensions/apollo/helpers/entry_visibility'
 
 module Legion
   module Extensions
     module Apollo
       class Api < Sinatra::Base
         set :host_authorization, permitted: :any
-        include Legion::Extensions::Apollo::Helpers::DataModels
-        extend Legion::Extensions::Apollo::Helpers::DataModels
+        include Legion::Data::Helper
+        include Legion::Extensions::Apollo::Helpers::EntryVisibility
 
         class << self
-          def stats_payload(now: Time.now)
-            return { error: 'apollo_data_not_available' } if data_model_entry.nil?
+          include Legion::Data::Helper
 
-            entries = data_model_entry
-            by_status = grouped_counts(entries, :status)
-            by_status['active'] = entries.exclude(status: 'archived').count
+          def stats_payload(now: Time.now, **)
+            return { error: 'apollo_data_not_available' } unless data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry)
+
+            by_status = grouped_counts(column: :status)
+            by_status['active'] = Legion::Data::Model::Apollo::Entry.exclude(status: 'archived').count
 
             stats = {
-              total_entries:   entries.count,
-              recent_24h:      entries.where { created_at >= (now - 86_400) }.count,
-              avg_confidence:  average_confidence(entries),
+              total_entries:   Legion::Data::Model::Apollo::Entry.count,
+              recent_24h:      Legion::Data::Model::Apollo::Entry.where { created_at >= (now - 86_400) }.count,
+              avg_confidence:  average_confidence,
               by_status:       by_status,
-              by_content_type: grouped_counts(entries, :content_type)
+              by_content_type: grouped_counts(column: :content_type)
             }
-            stats[:total_relations] = data_model_relation.count unless data_model_relation.nil?
+            stats[:total_relations] = Legion::Data::Model::Apollo::Relation.count if defined?(Legion::Data::Model::Apollo::Relation)
             stats
           end
 
           private
 
-          def grouped_counts(entries, column)
-            entries.group_and_count(column).all.to_h { |row| [row[column].to_s, row[:count]] }
+          def grouped_counts(column:, **)
+            Legion::Data::Model::Apollo::Entry.group_and_count(column).all.to_h { |row| [row[column].to_s, row[:count]] }
           end
 
-          def average_confidence(entries)
-            avg = entries.avg(:confidence)
+          def average_confidence
+            avg = Legion::Data::Model::Apollo::Entry.avg(:confidence)
             avg&.to_f&.round(3)
           end
         end
@@ -56,12 +58,18 @@ module Legion
             body = request.body&.read
             return {} if body.nil? || body.empty?
 
-            json_parse(body)
+            payload = Legion::JSON.load(body)
+            halt 403, json_dump(entry_rejection) if entry_restricted?(payload: payload)
+            halt 400, json_dump({ error: 'JSON object required' }) unless payload.is_a?(Hash)
+
+            payload
           rescue Legion::JSON::ParseError => e
             handle_exception(e, level: :warn, operation: 'apollo.api.json_body')
-            halt 400, json_dump({ error: "invalid JSON: #{e.message}" })
+            halt 400, json_dump({ error: 'invalid JSON' })
           end
+        end
 
+        helpers do
           def apollo_request_identity(resolve_identity_id: false, **)
             identity = { identity_principal_id: nil, identity_id: nil, identity_canonical_name: nil }
             claims = env['legion.auth']
@@ -69,7 +77,7 @@ module Legion
             return identity unless claims.is_a?(Hash) && !claims.empty? && caller
             return identity if caller.canonical_name.to_s.empty?
 
-            return identity unless defined?(Legion::Data::Model::Identity::Principal)
+            return identity unless data_connected? == true && defined?(Legion::Data::Model::Identity::Principal)
 
             principal = Legion::Data::Model::Identity::Principal[
               canonical_name: caller.canonical_name, kind: caller.kind.to_s, active: true
@@ -111,7 +119,7 @@ module Legion
 
         # Health check
         get '/api/apollo/health' do
-          available = !data_model_entry.nil?
+          available = data_connected? == true && !defined?(Legion::Data::Model::Apollo::Entry).nil?
           json_dump({ status: available ? 'ok' : 'degraded', data_available: available })
         end
 
@@ -122,16 +130,16 @@ module Legion
 
           query_options = {
             query:                   req[:query],
-            limit:                   req[:limit] || 10,
-            min_confidence:          req[:min_confidence] || 0.3,
             tags:                    req[:tags],
-            tag_match:               req[:tag_match] || :any,
             exclude_source_agents:   req[:exclude_source_agents] || [],
             domain:                  req[:domain],
             agent_id:                req[:agent_id] || 'api',
             requesting_principal_id: apollo_request_identity[:identity_principal_id] || 0
           }
+          query_options[:limit] = req[:limit] if req[:limit]
+          query_options[:min_confidence] = req[:min_confidence] if req[:min_confidence]
           query_options[:status] = req[:status] if req.key?(:status)
+          query_options[:tag_match] = req[:tag_match] if req[:tag_match]
 
           result = runner.handle_query(**query_options)
           status result[:success] ? 200 : 500
@@ -175,13 +183,14 @@ module Legion
           req = json_body
           halt 400, json_dump({ error: 'entry_id is required' }) unless req[:entry_id]
 
-          result = runner.handle_traverse(
+          traversal = {
             entry_id:                req[:entry_id],
-            depth:                   req[:depth] || 2,
             relation_types:          req[:relation_types],
             agent_id:                req[:agent_id] || 'api',
             requesting_principal_id: apollo_request_identity[:identity_principal_id] || 0
-          )
+          }
+          traversal[:depth] = req[:depth] if req[:depth]
+          result = runner.handle_traverse(**traversal)
           status result[:success] ? 200 : 500
           json_dump(result)
         end
@@ -193,15 +202,15 @@ module Legion
 
           retrieve_options = {
             query:                   req[:query],
-            limit:                   req[:limit] || 5,
-            min_confidence:          req[:min_confidence] || 0.3,
             tags:                    req[:tags],
-            tag_match:               req[:tag_match] || :any,
             exclude_source_agents:   req[:exclude_source_agents] || [],
             domain:                  req[:domain],
             requesting_principal_id: apollo_request_identity[:identity_principal_id] || 0
           }
+          retrieve_options[:limit] = req[:limit] if req[:limit]
+          retrieve_options[:min_confidence] = req[:min_confidence] if req[:min_confidence]
           retrieve_options[:status] = req[:status] if req.key?(:status)
+          retrieve_options[:tag_match] = req[:tag_match] if req[:tag_match]
 
           result = runner.retrieve_relevant(**retrieve_options)
           status result[:success] ? 200 : 500

@@ -15,13 +15,13 @@ require 'legion/extensions/apollo/transport'
 RSpec.describe Legion::Extensions::Apollo::Transport do
   describe '.additional_e_to_q' do
     it 'omits the raw audit binding when GAS is disabled' do
-      allow(Legion::Extensions::Apollo).to receive(:settings).and_return(gas: { enabled: false })
+      allow(described_class).to receive(:settings).and_return(gas: { enabled: false })
 
       expect(described_class.additional_e_to_q.map { |binding| binding[:routing_key] }).not_to include('llm.audit.complete')
     end
 
     it 'binds the audit queue when GAS is enabled' do
-      allow(Legion::Extensions::Apollo).to receive(:settings).and_return(gas: { enabled: true })
+      allow(described_class).to receive(:settings).and_return(gas: { enabled: true })
 
       expect(described_class.additional_e_to_q).to include(
         from:        Legion::Extensions::Apollo::Transport::Exchanges::LlmAudit,

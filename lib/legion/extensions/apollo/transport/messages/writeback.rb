@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
-require 'legion/transport/message'
+require 'legion/transport'
+require 'legion/extensions/apollo/transport/exchanges/apollo'
+require 'legion/extensions/apollo/helpers/entry_visibility'
 require 'securerandom'
 require 'timeout'
 
@@ -10,6 +12,8 @@ module Legion
       module Transport
         module Messages
           class Writeback < Legion::Transport::Message
+            include Legion::Extensions::Apollo::Helpers::EntryVisibility
+
             def exchange
               Legion::Extensions::Apollo::Transport::Exchanges::Apollo
             end
@@ -23,6 +27,8 @@ module Legion
             end
 
             def message(**)
+              raise ArgumentError, 'private_gaia_state' if entry_restricted?(payload: @options)
+
               { context: {} }.merge(
                 @options.slice(:content, :content_type, :tags, :source_agent, :source_provider,
                                :source_channel, :knowledge_domain, :submitted_by, :submitted_from,
@@ -36,13 +42,15 @@ module Legion
               super(options: options.except(:content_type))
             end
 
-            def publish(options = nil, **)
+            def publish(options = nil, **overrides)
               raise ArgumentError, 'Invalid Apollo writeback message' unless @valid
 
-              publication = options || {}
-              timeout_ms = publication.fetch(:publish_confirm_timeout_ms) { @options.fetch(:publish_confirm_timeout_ms, 5000) }
-              unless timeout_ms.is_a?(Numeric) && timeout_ms.real? && timeout_ms.finite? && timeout_ms.positive?
-                raise ArgumentError, 'publish_confirm_timeout_ms must be finite and positive'
+              publication = options.to_h.merge(overrides)
+              if publication.key?(:publish_confirm_timeout_ms) || @options.key?(:publish_confirm_timeout_ms)
+                timeout_ms = publication.fetch(:publish_confirm_timeout_ms) { @options[:publish_confirm_timeout_ms] }
+                unless timeout_ms.is_a?(Numeric) && timeout_ms.real? && timeout_ms.finite? && timeout_ms.positive?
+                  raise ArgumentError, 'publish_confirm_timeout_ms must be finite and positive'
+                end
               end
 
               result = super(publication.merge(message_id: SecureRandom.uuid, mandatory: true,
@@ -53,7 +61,7 @@ module Legion
 
               raise IOError, result[:error] || "Apollo writeback publication was not accepted: #{result[:status]}"
             rescue StandardError => e
-              handle_exception(e, level: :warn, operation: 'apollo.writeback.publish')
+              handle_exception(e, level: :warn, operation: 'apollo.writeback.publish', handled: false)
               raise
             end
 

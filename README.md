@@ -29,7 +29,7 @@ require 'legion/extensions/apollo/client'
 
 client = Legion::Extensions::Apollo::Client.new
 
-# Store locally, or build a payload when no Entry model is loaded
+# Store locally when connected, or build a payload for the caller
 client.store_knowledge(
   content:      'BGP route reflectors reduce full-mesh IBGP complexity',
   content_type: :fact,
@@ -80,7 +80,9 @@ client.archive_stale(days: 90)
 client.resolve_dispute(entry_id: 'entry-uuid', resolution: :accept)
 ```
 
-With a loaded Entry model, these methods execute against the service database and return persisted outcomes. Without local data, Ruby callers retain the existing action envelopes; these envelopes do not claim a successful mutation.
+These operations execute against the service database when the global data connection is active and the required models have loaded. Without local data, Ruby clients return an action envelope for the caller to dispatch.
+
+Apollo checks both conditions because the data loader can record an optional model file even when its table was absent. Model classes also survive connection shutdown. After shutdown the health endpoint reports a degraded service, and request runners can still dispatch through an available broker. Missing identity models cannot confer access through aliases or team membership.
 
 - `deprecate_entry` archives the entry and preserves its other source metadata, storing the supplied reason as `source_context.deprecation_reason`. An identical repeat is a no-op.
 - `force_decay` accepts a finite factor from 0 through 1 and changes confidence only; it does not implicitly archive entries.
@@ -117,7 +119,7 @@ The canonical exchange is `legion.apollo`, routing key `legion.apollo.query`. Re
 
 RabbitMQ callers supply `reply_to` and `correlation_id` as AMQP properties (body fields are accepted when properties are absent). Replies contain the actual Knowledge result, use the default exchange and supplied queue, and retain correlation. Unsupported actions and invalid request fields receive structured errors. Reply publication uses mandatory routing and publisher confirms; failure reaches subscription retry handling, preserving reply metadata. Requests without `reply_to` remain fire-and-forget; `Request` returns dispatch status, not a synchronous remote result.
 
-Search/retrieval accept `status`, `tags`, `domain`, `min_confidence`, `exclude_source_agents`, and `tag_match`. The default `tag_match: :any` means tag overlap. Use `tag_match: :all` with both `llm_conversation_history` and the conversation-specific tag to isolate one conversation. Filtering also applies to chronological browse fallback. Search uses embedding task `:query`; ingestion uses `:document`.
+Search/retrieval accept `status`, `tags`, `domain`, `min_confidence`, `exclude_source_agents`, and `tag_match`. The default `query.tag_match` value of `any` means tag overlap. Use `tag_match: :all` with both `llm_conversation_history` and the conversation-specific tag to isolate one conversation. Filtering also applies to chronological browse fallback. Search uses embedding task `:query` and ingestion uses `:document`.
 
 ### Ownership Boundaries
 
@@ -125,11 +127,15 @@ HTTP reads and deprecation derive the database principal from authenticated `leg
 
 Broker producers are trusted to supply database principal IDs. Missing or null request principals mean global-only visibility, and missing ingestion ownership stays null rather than becoming the receiving service's identity. Producer scope, identity, provenance, context, and supplied embeddings survive ingestion and writeback-store decoding. Direct internal Knowledge calls retain their existing nil-principal/process-identity semantics.
 
-Traversal checks the seed and every hop: inaccessible and archived nodes cannot bridge into visible results. Mesh export includes only global confirmed entries. Migration 139 scopes active content-hash uniqueness to access scope and private/team owner; identical content may belong to different owners without rewriting its hash. Global entries share one global hash boundary. Archived copies are excluded from uniqueness.
+Traversal checks the seed and every hop: inaccessible and archived nodes cannot bridge into visible results. Mesh export includes only global confirmed entries. Migrations 149 and 150 scope active content-hash uniqueness to access scope and private/team owner; identical content may belong to different owners without rewriting its hash. Global entries share one global hash boundary. Archived copies are excluded from uniqueness.
+
+Apollo's `Legion::Extensions::Apollo::Helpers::EntryVisibility` checks incoming records and filters stored entries before ranking and graph expansion. It rejects local-only records, reserved tracker tags, `incognito: true`, `gaia_private: true` and private enrichment keys. The same check examines nested metadata, matches and message content blocks. Cycles and nesting beyond 100 levels fail closed. Public knowledge endpoints return HTTP 403 for restricted inputs. An active identity alias can grant private access only when the entry has no explicit principal. Team access requires active, unexpired memberships on both sides.
+
+Previously promoted entries carrying reserved GAIA tags or private flags in stored source metadata are excluded from browse, semantic search, graph traversal, re-embedding, corroboration, and mesh export. These filters do not remove old database copies or recognize unmarked free text. Keep the client and service updated together so private records stay on the agent before transport.
 
 ### Embedding Compatibility and Migration
 
-Deploy `legion-data >= 1.10.29` and `legion-llm >= 0.16.10`, then apply data migration 139 before starting this service version. Existing active/archive content, hashes, IDs, owners, and vectors are preserved. SQLite gains JSON-text vectors/provenance; PostgreSQL vectors become unconstrained in dimension. Legacy model provenance is deliberately left unknown, not inferred from the old column size. The migration is irreversible because restoring global uniqueness or one fixed dimension could destroy valid data.
+Use `legion-data >= 1.11.8` with migrations through 150 and `legion-llm >= 0.16.18`. Migrations 140 through 148 add SQLite vector storage and embedding metadata for active and archived entries. Migrations 149 and 150 replace global hash uniqueness with ownership-scoped uniqueness. PostgreSQL retains its existing `vector(1024)` columns and indexes. Route embeddings with the configured column dimension on that backend.
 
 Every usable vector carries `embedding_provenance`: routed provider/model, authoritative revision (or exact instance when no revision is known), actual dimensions, document/query prefix pair, normalization, task, and stable `space_id`. Search uses query vectors; stored vectors must be document vectors. Only compatible profiles participate in similarity, corroboration, or contradiction checks, even when two unrelated models return the same dimension. Invalid, zero, or unknown-profile vectors cannot silently enter comparisons.
 
@@ -145,7 +151,7 @@ result = maintenance.reembed_entries(limit: 100, after_id: nil)
 
 The default selects active rows with unknown space IDs. To migrate a known space after a model, dimension, prefix, or revision change, pass `legacy_only: false, from_space_id: old_space_id` and optionally constrain the target with `provider:`, `model:`, `instance:`, and `dimensions:`. Each batch generates real embeddings and updates only vector/provenance fields; concurrent content changes are skipped. IDs, content, hashes, ownership, status, and timestamps remain unchanged. Queries in the new space exclude incompatible old rows until migration reaches them.
 
-PostgreSQL migration removes incompatible direct-column ANN indexes but preserves dimension-constrained expression indexes and unrelated indexes. Native exact search remains available; large installations should plan compatible per-space/dimension indexes separately.
+Service searches start from `Legion::Data::Model::Apollo::Entry`. PostgreSQL materializes compatible embeddings before computing pgvector distances. SQLite retains the best eligible matches as it scans. The vector comparison runner is internal. Use the five text-search tools for MCP requests.
 
 ### Writeback Delivery
 
@@ -153,7 +159,7 @@ PostgreSQL migration removes incompatible direct-column ANN indexes but preserve
 
 `Ingest`, `WritebackStore`, and `GasSubscriber` reject unsuccessful runner results into retry handling rather than acknowledging them as completed. The subscription delivery hook invokes the runner directly because the host task dispatcher can suppress runner exceptions; Apollo does not generate tasks or subtasks for these deliveries. Retry exhaustion dead-letters the message. RPC retries retain `reply_to` and `correlation_id`.
 
-Core-client legacy wire migration and synchronous retrieval deadlines/fan-out remain outside this server release.
+The host subscription owns retry scheduling. The transport publisher owns mandatory returns, confirmation timeouts, and channel retirement. The writeback consumers check their eligibility before preparing or activating a subscription.
 
 ### Service Mode
 
@@ -172,11 +178,11 @@ Service actors include:
 | `ContradictionScanner` | Interval | 600s | Scan queued entries and retain failures for retry |
 | `EntityWatchdog` | Interval | 120s | Extract entities from recent `TaskLog.entry` values and publish missing knowledge |
 
-GAS ingestion is disabled by default (`apollo.gas.enabled: false`). When enabled, it processes only audit events explicitly marked `content_sanitized: true` with `access_scope: private` and a positive `identity_principal_id`. It rejects source text containing recognized PII or PHI patterns, skips sensitive-looking derived entries, and stores accepted entries under that principal. The current `legion-llm` audit publisher does not supply those scope and sanitization fields, so its events remain non-persisting until that producer contract is added. GAS does not deposit a raw response when its LLM is unavailable, and it does not promote private audit content into the unscoped anticipation store.
+GAS ingestion is disabled by default (`extensions.apollo.gas.enabled: false`). When enabled, it processes only audit events explicitly marked `content_sanitized: true` with `access_scope: private` and a positive `identity_principal_id`. It rejects source text containing recognized PII or PHI patterns, skips sensitive-looking derived entries, and stores accepted entries under that principal. The current `legion-llm` audit publisher does not supply those scope and sanitization fields, so its events remain non-persisting until that producer contract is added. GAS does not deposit a raw response when its LLM is unavailable, and it does not promote private audit content into the unscoped anticipation store.
 
 GAS executes five phases: comprehend, extract, relate, synthesize, and deposit. `process` reports `phases_completed: 5` after those phases run. The retired anticipation phase does not generate speculative follow-up questions; `gas.max_anticipations` and the `anticipations` result field have been removed. MCP's intent/tool-chain patterns are unscoped and are not a destination for private audit-derived facts.
 
-The entity watchdog is disabled by default (`apollo.entity_watchdog.enabled: false`). When enabled, its database query reads only global/public task logs or private/team logs matching the process principal or identity. It preserves each log's scope and principal when checking or publishing entities. Task-log producers must set the correct scope and identity: logs incorrectly marked global remain visible and produce global knowledge, so keep the watchdog disabled until those producers are fixed.
+The entity watchdog is disabled by default (`extensions.apollo.entity_watchdog.enabled: false`). When enabled, its database query reads only global/public task logs or private/team logs matching the process principal or identity. It preserves each log's scope and principal when checking or publishing entities. Task-log producers must set the correct scope and identity: logs incorrectly marked global remain visible and produce global knowledge, so keep the watchdog disabled until those producers are fixed.
 
 Actors own scheduling and delivery management; runner modules own workflows. Call public runner methods on their modules rather than extending arbitrary objects. Helpers provide private, concern-prefixed utilities. The existing `Helpers::Writeback.evaluate_and_route` and `content_hash(content:)` APIs remain unchanged pending their separate caller migration.
 
@@ -205,6 +211,68 @@ Relations must meet the configured confidence gate, use a supported type, and co
 
 Relation deduplication is batch-local; repeated audit events are not an exactly-once delivery contract.
 
+GAS reports operational failures through the framework's `handle_exception` hook. The caller receives `audit_processing_failed` on phase failure. The original exception can contain parser or driver details, so restrict access to log destinations. Apollo does not add the audit contents to the diagnostic context.
+
+### Private reference evidence
+
+The host approves references and checks the active agent, owner and project.
+Apollo ranks the matching passages in memory. A host using `legion-apollo`
+and `lex-knowledge` can pass its scoped matcher directly.
+
+```ruby
+require 'legion/extensions/apollo/helpers/reference_evidence'
+require 'legion/extensions/knowledge/helpers/local_reference'
+
+matches = Legion::Extensions::Apollo::Helpers::ReferenceEvidence.reference_evidence(
+  scope: scope, references: approved_references, cues: ['backup'], limit: 3,
+  &Legion::Extensions::Knowledge::Helpers::LocalReference.method(:matches)
+)
+```
+
+The block receives `scope:`, `reference:` and `cues:` and returns an array of
+approved matches. Each match supplies `id`, `document_id`, `matched_cues`,
+`line`, `offset` and the original excerpt. The helper accepts at most 16
+references and returns up to three passages. It returns an empty array
+without a matcher, valid budget or matching passage. There is no fallback
+to a shared service. Scores weight cues by rarity among matching documents.
+Keep the returned `gaia_private: true` passages local for owner review.
+
+### Apollo settings
+
+Configure these keys under `extensions.apollo`. The defaults live in
+[`settings.rb`](lib/legion/extensions/apollo/settings.rb). Standalone clients
+and the reference helper use the same defaults before the host builds the
+extension. A partial section changes only the specified keys.
+
+| Key | Default | Effect |
+| --- | --- | --- |
+| `reference_evidence.max_references` | 16 | Decline the whole request before calling the matcher if it exceeds this count. |
+| `reference_evidence.max_results` | 3 | Return the smaller of this count and the caller's positive integer limit. |
+| `reference_evidence.rarity_smoothing` | 1.0 | A larger positive value reduces the extra weight given to rare cues. |
+| `visibility.max_envelope_depth` | 100 | Reject nested payloads that cannot be fully checked within this many object and array layers. |
+| `confidence.write_gate`, `confidence.novelty_gate` | 0.6, 0.3 | Publish an eligible insight only when both scores exceed their gates. Each gate accepts 0 through 1. |
+| `query.default_limit`, `query.retrieval_limit`, `query.default_min_confidence` | 10, 5, 0.3 | Supply omitted search and retrieval options, including HTTP requests. |
+| `query.semantic_statuses` | `["confirmed"]` | Select statuses for semantic searches through `handle_query`. Browsing with no status filter shows all non-archived rows. |
+| `query.retrieval_statuses` | `["confirmed", "candidate"]` | Supply omitted status filters for `query_knowledge` and `retrieve_relevant`. |
+| `query.min_semantic_chars` | 3 | Browse when trimmed text is shorter. Set to zero for semantic search on any nonempty text. Empty text still browses. |
+| `query.tag_match` | `any` | Choose `any` or `all` for tag matching when the request omits this field. |
+| `ingest.max_tags` | 5 | Limit normalized tags after checking the complete input for private data. Zero stores no tags. |
+| `graph.default_depth` | 2 | Supply the traversal depth when the caller omits it. |
+| `writeback.min_content_length`, `writeback.max_content_length` | 50, 4000 | Set the research response length required for capture and the characters retained. |
+| `writeback.min_tag_length`, `writeback.max_tags` | 3, 5 | Set the minimum word length and maximum number of derived tags. |
+| `corroboration.candidate_limit`, `corroboration.evidence_limit` | 100, 500 | Bound the candidate batch and each evidence search after visibility filtering. |
+| `maintenance.decay_page_size` | 500 | Read this many SQLite entries per decay page. Use a positive integer. |
+| `contradiction.min_confidence` | 0.0 | Exclude weaker comparison entries before contradiction classification. |
+| `gas.min_synthesis_facts` | 2 | Set the minimum facts required for a synthesis. Values below two are invalid. |
+| `entity_watchdog.history_batches`, `entity_watchdog.min_history_entries` | 4, 100 | Retain successful log fingerprints up to the larger of `log_limit × history_batches` and `min_history_entries`. Set both to zero to disable retention. |
+| `maintenance.reembed_limit` | 100 | Select the default re-embedding batch size. The existing request range is 1 through 1000. |
+| `expertise.critical_domain_threshold` | 3 | Raise departure severity to critical above this many sole-expert domains. |
+
+Reference counts, envelope depth, derived tag count and corroboration scan
+limits accept positive integers up to the defaults shown. Invalid settings
+for these budgets raise `ArgumentError` before the operation. Lowering a gate
+never authorizes a private insight or permits a shared lookup of local passages.
+
 ### GAIA Tick Integration
 
 Apollo is wired into the GAIA tick cycle at the `knowledge_retrieval` phase (phase 4), which fires after `memory_retrieval` and before `working_memory_integration`. It activates only when local memory lacks high-confidence matches for the current tick context.
@@ -219,29 +287,38 @@ Entries have a confidence score between 0.0 and 1.0:
 - Each retrieval adds a small boost (+0.02, capped at 1.0)
 - The hourly maintenance cycle applies age-dependent power-law decay after `decay_min_age_hours` (default 168 hours), using `power_law_alpha` (default 0.05). Eligible entries below `decay_threshold` (default 0.05) are archived.
 
-Defaults live in `Apollo.default_settings`; maintenance owns decay and the private confidence helpers calculate retrieval and corroboration boosts.
+The extension registers `Legion::Extensions::Apollo.default_settings` with the settings loader when first required. Maintenance owns decay, and the confidence helpers calculate retrieval and corroboration boosts.
 
 ## Requirements
 
 ### Client mode
 - Ruby >= 3.4
+- `legion-settings >= 1.4.5`
 - RabbitMQ (via `legion-transport >= 1.4.31`)
 
 ### Service mode
 - PostgreSQL with pgvector (including `vector_norm`) or SQLite with JSON and window-function support
 - RabbitMQ
-- `legion-data >= 1.10.29`, with migration 139 applied
-- `legion-llm >= 0.16.10`, with an available routed embedding provider
+- `legion-data >= 1.11.8`, with migrations through 150 applied
+- `legion-llm >= 0.16.18`, with an available routed embedding provider
 
 ## Development
 
-PR checks run the full Ruby 3.4/4.0 suite, RuboCop, and Bundler Audit against the same Gemfile. `.github/actions/setup-ruby/action.yml` checks published companion versions before Bundler runs and checks out the exact schema/provenance commits under `tmp/ci-dependencies/` only while their required releases are unavailable. Each dependency automatically returns to RubyGems once published; main, scheduled, and release builds always use published gems.
+The standalone test bundle uses `json_schemer` to validate the input schemas
+declared by all five search runners. It needs no LegionIO host or MCP server.
+The test harness records the runner definitions and checks the limits and
+filters that reach semantic search.
 
-To reproduce the unreleased stack locally, place the companion revisions named in that action under `tmp/ci-dependencies/legion-data` and `tmp/ci-dependencies/legion-llm`, then run the commands below. The Gemfile's local paths are guarded; lockfiles and these temporary checkouts remain untracked.
+For the host integration check, run `ruby spec/fixtures/apollo_search_tools.rb`
+in a fresh process with LegionIO, its MCP adapter, and the candidate Apollo
+gem installed. The fixture exercises native runner discovery, all five subscription targets, extension settings and MCP input validation. It loads the canonical data models against an in-memory SQLite fixture and isolates the embedding and search calls.
+
+CI runs the full Ruby 3.4 and 4.0 suites, RuboCop and Bundler Audit with the published dependencies in the gemspec. Run the local checks from the gem root.
 
 ```bash
 bundle install
-bundle exec rspec
+mkdir -p tmp
+bundle exec rspec --format json --out tmp/rspec_results.json --format progress --out tmp/rspec_progress.txt > tmp/rspec_process.log 2>&1
 bundle exec rubocop
 ```
 

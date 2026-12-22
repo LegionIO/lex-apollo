@@ -1,10 +1,13 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/apollo/settings'
+
 module Legion
   module Extensions
     module Apollo
       module Transport
         extend Legion::Extensions::Transport
+        extend Legion::Settings::Helper
 
         def self.additional_e_to_q
           bindings = [
@@ -21,7 +24,7 @@ module Legion
               to:          Legion::Extensions::Apollo::Transport::Queues::WritebackVectorize,
               routing_key: 'legion.apollo.writeback.vectorize' }
           ]
-          if Legion::Extensions::Apollo.settings[:gas][:enabled] == true
+          if settings[:gas][:enabled] == true
             bindings << { from:        Legion::Extensions::Apollo::Transport::Exchanges::LlmAudit,
                           to:          Legion::Extensions::Apollo::Transport::Queues::GasSubscriber,
                           routing_key: 'llm.audit.complete' }

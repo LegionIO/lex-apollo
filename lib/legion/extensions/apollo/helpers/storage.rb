@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'sequel'
+require 'legion/data'
 require 'sequel/extensions/pg_array'
 require 'sequel/extensions/pg_json'
 require 'legion/json'
@@ -12,37 +13,37 @@ module Legion
         module Storage
           private
 
-          def storage_serialize_tags(db:, tags:, **)
-            case db.database_type
+          def storage_serialize_tags(tags:, **)
+            case Legion::Data::Model::Apollo::Entry.db.database_type
             when :postgres then Sequel.pg_array(Array(tags).map(&:to_s), :text)
             when :sqlite then Legion::JSON.dump(Array(tags).map(&:to_s))
-            else raise ArgumentError, "unsupported Apollo adapter: #{db.database_type}"
+            else raise ArgumentError, 'unsupported Apollo adapter'
             end
           end
 
-          def storage_serialize_embedding(db:, vector:, **)
+          def storage_serialize_embedding(vector:, **)
             return nil if vector.nil?
 
-            case db.database_type
+            case Legion::Data::Model::Apollo::Entry.db.database_type
             when :postgres then "[#{vector.join(',')}]"
             when :sqlite then Legion::JSON.dump(vector)
-            else raise ArgumentError, "unsupported Apollo adapter: #{db.database_type}"
+            else raise ArgumentError, 'unsupported Apollo adapter'
             end
           end
 
-          def storage_serialize_provenance(db:, provenance:, **)
+          def storage_serialize_provenance(provenance:, **)
             return nil if provenance.nil?
 
-            case db.database_type
+            case Legion::Data::Model::Apollo::Entry.db.database_type
             when :postgres then Sequel.pg_jsonb(provenance)
             when :sqlite then Legion::JSON.dump(provenance)
-            else raise ArgumentError, "unsupported Apollo adapter: #{db.database_type}"
+            else raise ArgumentError, 'unsupported Apollo adapter'
             end
           end
 
           def storage_deserialize_tags(tags:, **)
             return [] if tags.nil? || tags == '{}'
-            return tags.to_a if tags.respond_to?(:to_ary)
+            return tags.to_a if tags.is_a?(Array) || tags.is_a?(Sequel::Postgres::PGArray)
 
             parsed = Legion::JSON.load(tags)
             raise ArgumentError, 'stored Apollo tags must be an array' unless parsed.is_a?(Array)
@@ -50,13 +51,11 @@ module Legion
             parsed
           end
 
-          def storage_filter_tags(dataset:, tags:, tag_match: :any, **)
-            return dataset if tags.nil? || tags.empty?
-
-            values = storage_serialize_tags(db: dataset.db, tags: tags)
-            if dataset.db.database_type == :postgres
+          def storage_tag_filter(tags:, tag_match:, **)
+            values = storage_serialize_tags(tags: tags)
+            if Legion::Data::Model::Apollo::Entry.db.database_type == :postgres
               operator = tag_match.to_s == 'all' ? '@>' : '&&'
-              return dataset.where(Sequel.lit("tags #{operator} CAST(? AS text[])", values))
+              return Sequel.lit("tags #{operator} CAST(? AS text[])", values)
             end
 
             predicate = if tag_match.to_s == 'all'
@@ -66,7 +65,7 @@ module Legion
                           'EXISTS (SELECT 1 FROM json_each(tags) stored ' \
                             'WHERE stored.value IN (SELECT value FROM json_each(?)))'
                         end
-            dataset.where(Sequel.lit(predicate, values))
+            Sequel.lit(predicate, values)
           end
         end
       end

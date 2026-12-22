@@ -6,26 +6,15 @@ require 'stringio'
 require 'logger'
 require 'legion/extensions/apollo/runners/entity_watchdog'
 
-RSpec.describe Legion::Extensions::Apollo::Runners::EntityWatchdog do
-  let(:db) { Sequel.sqlite }
+RSpec.describe Legion::Extensions::Apollo::Runners::EntityWatchdog, :apollo_database do
+  let(:db) { Legion::Data::Model::TaskLog.db }
   let(:published) { [] }
 
-  before do
-    allow(described_class).to receive(:settings).and_return(
-      Legion::Extensions::Apollo.default_settings.merge(
-        entity_watchdog: Legion::Extensions::Apollo.default_settings[:entity_watchdog].merge(enabled: true)
-      )
-    )
-    db.create_table(:task_logs) do
-      primary_key :id
-      String :entry
-      String :access_scope, default: 'global'
-      Integer :identity_principal_id
-      Integer :identity_id
-      DateTime :created_at
-    end
-    stub_const('Legion::Data::Model::TaskLog', Class.new(Sequel::Model(db[:task_logs])))
+  around do |example|
+    Legion::Settings.with_overlay(extensions: { apollo: { entity_watchdog: { enabled: true } } }) { example.run }
+  end
 
+  before do
     messages = published
     message_class = Class.new do
       define_singleton_method(:published) { messages }
@@ -40,7 +29,6 @@ RSpec.describe Legion::Extensions::Apollo::Runners::EntityWatchdog do
   end
 
   after do
-    db.disconnect
     described_class.remove_instance_variable(:@entity_watchdog_processed_hashes) if
       described_class.instance_variable_defined?(:@entity_watchdog_processed_hashes)
   end
@@ -143,6 +131,23 @@ RSpec.describe Legion::Extensions::Apollo::Runners::EntityWatchdog do
     expect(second).to include(success: true, ingested: 0, logs_scanned: 1, failed: 0)
     expect(Legion::Extensions::Apollo::Runners::EntityExtractor).to have_received(:extract_entities).once
     expect(published).to contain_exactly(hash_including(content: 'Repository: lex-synapse'))
+  end
+
+  it 'resizes successful-log history on the next scan and honors zero retention' do
+    log_entry('public fact')
+    allow(described_class).to receive(:entity_watchdog_ingest_text).and_return(success: true, ingested: 1)
+    expect(described_class.scan_and_ingest).to include(ingested: 1)
+    expect(described_class.scan_and_ingest).to include(ingested: 0)
+    Legion::Settings.with_overlay(extensions: { apollo: { entity_watchdog: { history_batches: 0, min_history_entries: 0 } } }) do
+      2.times { expect(described_class.scan_and_ingest).to include(ingested: 1) }
+    end
+    Legion::Settings.with_overlay(extensions: { apollo: { entity_watchdog: { history_batches: 0, min_history_entries: 1 } } }) do
+      expect(described_class.scan_and_ingest).to include(ingested: 1)
+      expect(described_class.scan_and_ingest).to include(ingested: 0)
+    end
+    Legion::Settings.with_overlay(extensions: { apollo: { entity_watchdog: { history_batches: -1 } } }) do
+      expect { described_class.scan_and_ingest }.to raise_error(ArgumentError, /history/)
+    end
   end
 
   it 'reports partial acceptance and retries failed texts while retaining successful deduplication' do

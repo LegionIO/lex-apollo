@@ -59,11 +59,11 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Gas, 'relation classificatio
     expect(described_class.send(:gas_phase_relate, facts: facts)).to eq([])
   end
 
-  it 'propagates failed retrieval rather than treating it as an empty knowledge store' do
+  it 'raises on retrieval failure without forwarding the service error as audit content' do
     allow(Legion::Extensions::Apollo::Runners::Knowledge).to receive(:retrieve_relevant)
-      .and_return(success: false, error: 'database unavailable')
+      .and_return(success: false, error: 'database unavailable for synthetic private entry')
 
     expect { described_class.send(:gas_phase_relate, facts: facts) }
-      .to raise_error(IOError, /database unavailable/)
+      .to raise_error(IOError, 'Apollo semantic retrieval failed')
   end
 end

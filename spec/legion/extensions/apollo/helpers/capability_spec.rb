@@ -30,10 +30,17 @@ RSpec.describe Legion::Extensions::Apollo::Helpers::Capability do
     expect(host.send(:capability_can_embed?)).to be false
   end
 
-  describe '.can_write?' do
+  describe '.can_write?', :apollo_database do
     it 'returns false when apollo_write setting is false' do
       settings[:data][:apollo_write] = false
       expect(host.send(:capability_can_write?)).to be false
+    end
+
+    it 'does not probe a table privilege before the model is available' do
+      hide_const('Legion::Data::Model::Apollo::Entry')
+      settings[:data][:apollo_write] = true
+      expect(Legion::Data).not_to receive(:can_write?)
+      expect(host.send(:capability_can_write?)).to be(false)
     end
 
     it 'returns false when the native Data write capability is unavailable' do

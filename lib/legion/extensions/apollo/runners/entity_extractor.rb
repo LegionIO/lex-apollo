@@ -13,7 +13,7 @@ module Legion
           include Legion::Settings::Helper
           extend self
 
-          def extract_entities(text:, entity_types: nil, min_confidence: Legion::Extensions::Apollo.settings[:entity_extractor][:min_confidence], **)
+          def extract_entities(text:, entity_types: nil, min_confidence: settings[:entity_extractor][:min_confidence], **)
             if text.to_s.strip.empty?
               log.debug('Apollo EntityExtractor.extract_entities skipped reason=empty_text')
               return { success: true, entities: [], source: :empty }
@@ -25,7 +25,7 @@ module Legion
             end
 
             types = Array(entity_types).map(&:to_s)
-            types = Legion::Extensions::Apollo.settings[:entity_extractor][:types].map(&:to_s) if types.empty?
+            types = settings[:entity_extractor][:types].map(&:to_s) if types.empty?
             log.debug("Apollo EntityExtractor.extract_entities text_length=#{text.to_s.length} types=#{types.join(',')} min_confidence=#{min_confidence}")
 
             result = Legion::LLM.structured(

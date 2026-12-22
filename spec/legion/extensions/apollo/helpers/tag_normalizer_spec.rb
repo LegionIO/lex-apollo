@@ -4,7 +4,7 @@ require 'spec_helper'
 require 'legion/extensions/apollo/helpers/tag_normalizer'
 
 RSpec.describe Legion::Extensions::Apollo::Helpers::TagNormalizer do
-  let(:host) { Object.new.extend(described_class) }
+  let(:host) { Legion::Extensions::Apollo::Runners::Knowledge }
 
   describe 'tag normalization' do
     it 'lowercases tags' do
@@ -54,6 +54,13 @@ RSpec.describe Legion::Extensions::Apollo::Helpers::TagNormalizer do
 
     it 'handles nil input' do
       expect(host.send(:tag_normalize_all, tags: nil)).to eq([])
+    end
+
+    it 'accepts an operator-selected ingestion limit and preserves an explicit zero' do
+      Legion::Settings.with_overlay(extensions: { apollo: { ingest: { max_tags: 0 } } }) do
+        expect(host.send(:tag_normalize_all, tags: %w[a b])).to be_empty
+        expect(host.send(:tag_normalize_all, tags: %w[a b], max: 1)).to eq(['a'])
+      end
     end
 
     it 'defaults max to 5' do

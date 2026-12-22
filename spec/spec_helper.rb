@@ -8,12 +8,10 @@ require 'legion/crypt/helper'
 require 'legion/data/helper'
 require 'legion/json/helper'
 require 'legion/transport'
-require 'legion/extensions/definitions'
 
 require 'sequel'
 require 'sequel/extensions/pg_array'
 require 'digest'
-require 'json'
 
 module ApolloSpecOutput
   def self.parse(stdout)
@@ -37,11 +35,11 @@ module ApolloSpecOutput
         depth += 1
       elsif ['}', ']'].include?(character)
         depth -= 1
-        return ::JSON.parse(payload[0..index], symbolize_names: true) if depth.zero?
+        return Legion::JSON.load(payload[0..index]) if depth.zero?
       end
     end
 
-    ::JSON.parse(payload, symbolize_names: true)
+    Legion::JSON.load(payload)
   end
 end
 
@@ -59,6 +57,19 @@ end
 
 module Legion
   module Extensions
+    # Capture the native definition DSL's positional operation name and fields.
+    # The installed host exercises discovery and MCP in fixtures/apollo_search_tools.rb.
+    module Definitions
+      def definition(name, **fields)
+        @definitions ||= {}
+        @definitions[name] = fields
+      end
+
+      def definition_for(name, **)
+        @definitions.fetch(name)
+      end
+    end
+
     module Helpers
       module Lex
         include Legion::Logging::Helper
@@ -73,24 +84,47 @@ module Legion
 
     module Actors
       class Every
-        include Helpers::Lex
+        include Legion::Extensions::Helpers::Lex
       end
 
       class Subscription
-        include Helpers::Lex
+        include Legion::Extensions::Helpers::Lex
+
+        def self.check_subtask(value)
+          @check_subtask = value
+        end
+
+        def self.use_runner(value)
+          @use_runner = value
+        end
+
+        def enabled? = true
       end
     end
   end
 end
 
-# The host gem supplies the tool DSL. Keep the broker-free Subscription above
-# when an actor requires its base class from the host.
-$LOADED_FEATURES << 'legion/extensions/actors/subscription.rb'
 require 'legion/extensions/apollo'
 
-Legion::Settings[:extensions][:apollo] = Legion::Extensions::Apollo.default_settings
-
 RSpec.configure do |config|
+  config.before(:suite) { require 'fixtures/apollo_database' }
+  config.after(:suite) { Legion::Data::Connection.shutdown }
+
+  config.before do |example|
+    Legion::Settings[:data][:connected] = example.metadata[:apollo_database] == true
+    next if example.metadata[:apollo_database]
+
+    hide_const('Legion::Data::Model::Apollo')
+    hide_const('Legion::Data::Model::TaskLog')
+  end
+
+  config.around(:each, :apollo_database) do |example|
+    database = Legion::Data::Connection.sequel
+    database.transaction(rollback: :always, auto_savepoint: true) { example.run }
+  ensure
+    database.loggers.clear
+  end
+
   config.example_status_persistence_file_path = '.rspec_status'
   config.disable_monkey_patching!
   config.expect_with(:rspec) { |c| c.syntax = :expect }

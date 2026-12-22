@@ -1,9 +1,11 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'open3'
+require 'rbconfig'
 require 'legion/extensions/apollo/runners/gas'
 
-RSpec.describe Legion::Extensions::Apollo::Runners::Gas do
+RSpec.describe Legion::Extensions::Apollo::Runners::Gas, :apollo_database do
   let(:audit_event) do
     {
       request_id:            'req-1',
@@ -37,6 +39,18 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Gas do
     expect(described_class.process(**audit_event)).to include(success: true, phases_completed: 0, reason: 'disabled')
   end
 
+  it 'stays disabled in a standalone process before host discovery' do
+    script = <<~'RUBY'
+      require 'legion/extensions/apollo/runners/gas'
+      Legion::LLM.define_singleton_method(:started?) { raise 'unexpected provider access' }
+      result = Legion::Extensions::Apollo::Runners::Gas.process(**Legion::JSON.load($stdin.read))
+      puts "APOLLO_RESULT=#{Legion::JSON.dump(result)}"
+    RUBY
+    stdout, stderr, status = Open3.capture3(RbConfig.ruby, '-Ilib', '-e', script, stdin_data: Legion::JSON.dump(audit_event))
+    expect(status).to be_success, stderr
+    expect(ApolloSpecOutput.parse(stdout)).to include(success: true, phases_completed: 0, reason: 'disabled')
+  end
+
   it 'rejects audit events without explicit private ownership and sanitized content' do
     expect(Legion::Extensions::Apollo::Runners::Knowledge).not_to receive(:handle_ingest)
 
@@ -46,11 +60,27 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Gas do
     end
   end
 
+  it 'excludes marked partner exchanges before invoking a model, even when audit ingestion is enabled' do
+    expect(described_class).not_to receive(:gas_phase_comprehend)
+    expect(Legion::LLM).not_to receive(:started?)
+    [audit_event.merge(gaia_private: true), audit_event.merge(metadata: { gaia_private: true })].each do |event|
+      expect(described_class.process(**event)).to include(success: true, phases_completed: 0, reason: 'unsafe_audit_event')
+    end
+  end
+
   it 'does not deposit the raw response when the LLM is unavailable' do
     allow(Legion::LLM).to receive(:started?).and_return(false)
     expect(Legion::Extensions::Apollo::Runners::Knowledge).not_to receive(:handle_ingest)
 
     expect(described_class.process(**audit_event)).to include(success: true, phases_completed: 0, reason: 'llm_unavailable')
+  end
+
+  it 'avoids invoking inference when the audit store is disconnected' do
+    allow(Legion::LLM).to receive(:started?).and_return(true)
+    expect(described_class).not_to receive(:gas_phase_comprehend)
+    Legion::Settings.with_overlay(data: { connected: false }) do
+      expect(described_class.process(**audit_event)).to include(success: false, phases_completed: 0, error: 'apollo_data_not_available')
+    end
   end
 
   it 'stores clean derived facts privately and scopes semantic lookup to the caller' do
@@ -66,6 +96,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Gas do
     result = described_class.process(**audit_event)
 
     expect(result).to include(success: true, phases_completed: 5, facts: 1)
+    expect(result).not_to have_key(:anticipations)
     expect(result[:deposited]).to include(deposited: 1, failed: 0, facts: 1)
     expect(Legion::Extensions::Apollo::Runners::Knowledge).to have_received(:retrieve_relevant)
       .with(hash_including(requesting_principal_id: 42))
@@ -99,15 +130,47 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Gas do
     expect(result[:deposited]).to include(deposited: 0, failed: 1)
   end
 
+  it 'propagates programming errors during audit processing' do
+    allow(Legion::LLM).to receive(:started?).and_return(true)
+    allow(described_class).to receive(:gas_llm_comprehend).and_raise(NoMethodError, 'missing implementation')
+    expect { described_class.process(**audit_event) }.to raise_error(NoMethodError, 'missing implementation')
+  end
+
+  it 'sends the original parser error to the native handler and returns a generic failure' do
+    allow(Legion::LLM).to receive(:started?).and_return(true)
+    allow(described_class).to receive(:gas_llm_comprehend) { Legion::JSON.load('synthetic private document') }
+    expect(described_class).to receive(:handle_exception) do |error, **context|
+      expect(error).to be_a(Legion::JSON::ParseError)
+      expect(error.data).to eq('synthetic private document')
+      expect(error.cause).to be_a(StandardError)
+      expect(error.backtrace).not_to be_empty
+      expect(context).to eq(level: :error, operation: :apollo_gas_process)
+    end
+    expect(described_class.process(**audit_event)).to eq(success: false, phases_completed: 0, error: 'audit_processing_failed')
+  end
+
+  it 'reports the original driver error once and preserves deposit failure counts' do
+    original = Sequel::DatabaseError.new('synthetic private entry')
+    original.wrapped_exception = IOError.new('synthetic database message')
+    allow(Legion::Extensions::Apollo::Runners::Knowledge).to receive(:handle_ingest).and_raise(original)
+    expect(described_class).to receive(:handle_exception).once.with(equal(original), level: :warn, operation: :apollo_gas_deposit_entry)
+    result = described_class.send(:gas_phase_deposit, facts: [{ content: 'synthetic fact', content_type: :fact }],
+                                  relations: [], synthesis: [], audit_event: audit_event)
+    expect(result).to include(deposited: 0, failed: 1, facts: 0)
+    expect(result.to_s).not_to include('synthetic private entry', 'synthetic database message')
+  end
+
   it 'returns a structured failure when a dependency raises' do
-    allow(Legion::Extensions::Apollo::Runners::Knowledge).to receive(:retrieve_relevant)
-      .and_raise(IOError, 'retrieval unavailable')
+    failure = IOError.new('retrieval unavailable')
+    expect(described_class).to receive(:handle_exception).once.with(equal(failure), level: :error, operation: :apollo_gas_process)
+    allow(Legion::Extensions::Apollo::Runners::Knowledge).to receive(:retrieve_relevant).and_raise(failure)
     allow(Legion::LLM).to receive(:started?).and_return(true)
     allow(described_class).to receive(:gas_llm_comprehend)
       .and_return([{ content: 'HNSW is an approximate search index', content_type: :fact }])
 
     result = described_class.process(**audit_event)
 
-    expect(result).to include(success: false, phases_completed: 0, error: 'retrieval unavailable')
+    expect(result).to include(success: false, phases_completed: 0, error: 'audit_processing_failed')
+    expect(result.to_s).not_to include('retrieval unavailable')
   end
 end

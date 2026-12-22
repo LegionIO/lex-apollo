@@ -3,7 +3,6 @@
 require 'spec_helper'
 require 'open3'
 require 'rbconfig'
-require 'json'
 
 RSpec.describe 'Apollo knowledge access boundaries' do
   let(:scope_script) do
@@ -11,40 +10,7 @@ RSpec.describe 'Apollo knowledge access boundaries' do
       require 'sequel'
       require 'rspec'
       require 'spec_helper'
-      require 'json'
-      db = Sequel.sqlite
-      db.create_table(:apollo_entries) do
-        primary_key :id
-        String :content
-        String :content_type
-        String :status
-        String :access_scope
-        Integer :identity_principal_id
-        Integer :identity_id
-        Float :confidence
-        String :tags
-        String :source_agent
-        String :knowledge_domain
-        String :source_context
-        String :embedding
-        String :embedding_space_id
-        Integer :embedding_dimensions
-        String :embedding_provenance
-        DateTime :created_at
-        DateTime :updated_at
-      end
-      db.create_table(:identities) do
-        Integer :id
-        Integer :principal_id
-      end
-      db.create_table(:identity_group_memberships) do
-        Integer :principal_id
-        Integer :group_id
-      end
-      Legion::Data.const_set(:Model, Module.new) unless defined?(Legion::Data::Model)
-      Legion::Data::Model.const_set(:Apollo, Module.new)
-      Legion::Data::Model::Apollo.const_set(:Entry, Class.new(Sequel::Model(db[:apollo_entries])))
-      Legion::Data.define_singleton_method(:connection) { db }
+      require 'fixtures/apollo_database'
       base = { content_type: 'fact', status: 'confirmed', confidence: 0.8, knowledge_domain: 'general', created_at: Time.now }
       rows = [
         { id: 1, content: 'public evidence', access_scope: 'global', source_agent: 'human' },
@@ -58,16 +24,16 @@ RSpec.describe 'Apollo knowledge access boundaries' do
         { id: 9, content: 'excluded producer', access_scope: 'global', source_agent: 'blocked-agent' }
       ]
       embedding = ApolloSpecEmbedding.result
-      base.merge!(embedding: ::JSON.generate(embedding[:vector]), embedding_dimensions: embedding[:dimensions],
+      base.merge!(embedding: Legion::JSON.dump(embedding[:vector]), embedding_dimensions: embedding[:dimensions],
                   embedding_space_id: embedding[:embedding_provenance][:space_id],
-                  embedding_provenance: ::JSON.generate(embedding[:embedding_provenance]))
-      rows.each { |row| db[:apollo_entries].insert(base.merge(row)) }
-      db[:identities].insert(id: 7, principal_id: 42)
+                  embedding_provenance: Legion::JSON.dump(embedding[:embedding_provenance]))
+      rows.each { |row| Legion::Data::Model::Apollo::Entry.insert(base.merge(row)) }
+      Legion::Data::Model::Identity::Identity.insert(id: 7, principal_id: 42)
       [{ principal_id: 42, group_id: 5 }, { principal_id: 77, group_id: 5 }, { principal_id: 88, group_id: 6 }].each do |row|
-        db[:identity_group_memberships].insert(row)
+        Legion::Data::Model::Identity::GroupMembership.insert(row)
       end
       runner = Legion::Extensions::Apollo::Runners::Knowledge
-      input = ::JSON.parse($stdin.read, symbolize_names: true)
+      input = Legion::JSON.load($stdin.read)
       result = case input[:action]
                when 'browse'
                  runner.handle_query(query: '', requesting_principal_id: input[:principal], min_confidence: 0.7,
@@ -77,15 +43,15 @@ RSpec.describe 'Apollo knowledge access boundaries' do
                when 'export'
                  runner.prepare_mesh_export(target_domain: 'general')
                end
-      state = { result: result, private_status: db[:apollo_entries][id: 2][:status] }
-      puts "APOLLO_RESULT=#{::JSON.generate(state)}"
+      state = { result: result, private_status: Legion::Data::Model::Apollo::Entry[id: 2][:status] }
+      puts "APOLLO_RESULT=#{Legion::JSON.dump(state)}"
     RUBY
   end
 
   def scoped_result(action:, principal: nil, **)
     stdout, stderr, status = Open3.capture3(
       RbConfig.ruby, '-Ilib', '-Ispec', '-e', scope_script,
-      chdir: File.expand_path('../../../../..', __dir__), stdin_data: JSON.generate(action: action, principal: principal)
+      chdir: File.expand_path('../../../../..', __dir__), stdin_data: Legion::JSON.dump({ action: action, principal: principal })
     )
     marker = 'APOLLO_RESULT='
     raise "Scoped knowledge process failed: #{stderr}\n#{stdout}" unless status.success? && stdout.include?(marker)

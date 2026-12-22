@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
-require 'legion/transport/message'
+require 'legion/transport'
+require 'legion/extensions/apollo/transport/exchanges/apollo'
+require 'legion/extensions/apollo/helpers/entry_visibility'
 
 module Legion
   module Extensions
@@ -8,6 +10,8 @@ module Legion
       module Transport
         module Messages
           class Ingest < Legion::Transport::Message
+            include Legion::Extensions::Apollo::Helpers::EntryVisibility
+
             def exchange
               Legion::Extensions::Apollo::Transport::Exchanges::Apollo
             end
@@ -17,6 +21,8 @@ module Legion
             end
 
             def message(**)
+              raise ArgumentError, 'private_gaia_state' if entry_restricted?(payload: @options)
+
               { context: {} }.merge(
                 @options.slice(:content, :content_type, :tags, :source_agent, :source_provider,
                                :source_channel, :knowledge_domain, :submitted_by, :submitted_from,

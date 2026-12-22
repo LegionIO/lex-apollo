@@ -2,7 +2,6 @@
 
 require 'spec_helper'
 
-$LOADED_FEATURES << 'legion/extensions/actors/subscription' unless $LOADED_FEATURES.include?('legion/extensions/actors/subscription')
 require 'legion/extensions/apollo/actors/query_responder'
 
 RSpec.describe Legion::Extensions::Apollo::Actor::QueryResponder do
@@ -43,7 +42,7 @@ RSpec.describe Legion::Extensions::Apollo::Actor::QueryResponder do
     exchange = double('default exchange')
     queue = double('query queue', name: 'legion.apollo.query', channel: double(default_exchange: exchange))
     actor.instance_variable_set(:@queue, queue)
-    metadata = double('properties', reply_to: 'reply-queue', correlation_id: 'request-123',
+    metadata = double('properties', message_id: 'message-1', reply_to: 'reply-queue', correlation_id: 'request-123',
                                    content_type: 'application/json', content_encoding: 'encrypted/cs', headers: { 'iv' => 'cipher-iv' })
     publications = []
     allow(exchange).to receive(:publish) { |body, **envelope| publications << [body, envelope] }
@@ -52,7 +51,8 @@ RSpec.describe Legion::Extensions::Apollo::Actor::QueryResponder do
 
     expect(publications).to eq([
                                  ['opaque-encrypted-bytes', { routing_key: 'legion.apollo.query', reply_to: 'reply-queue', correlation_id: 'request-123',
-                                                             content_type: 'application/json', content_encoding: 'encrypted/cs', persistent: true,
+                                                             content_type: 'application/json', content_encoding: 'encrypted/cs', message_id: 'message-1',
+                                                             persistent: true,
                                                              headers: { 'iv' => 'cipher-iv', 'x-retry-count' => 1 } }]
                                ])
   end
