@@ -37,6 +37,13 @@ RSpec.describe Legion::Extensions::Apollo::Actor::QueryResponder do
     expect(request).not_to have_key(:correlation_id)
   end
 
+  it 'delegates a task-aware retry to the host even when the task ID is nil' do
+    metadata = Object.new
+    allow_any_instance_of(described_class.superclass).to receive(:republish_with_retry_count)
+      .with(delivery, metadata, payload, 2, task_id: nil).and_return(:confirmed)
+    expect(actor.send(:republish_with_retry_count, delivery, metadata, payload, 2, task_id: nil)).to eq(:confirmed)
+  end
+
   it 'retains the RPC envelope and opaque payload when publishing a retry' do
     stub_const('Legion::Extensions::Actors::RetryPolicy::RETRY_COUNT_HEADER', 'x-retry-count')
     exchange = double('default exchange')

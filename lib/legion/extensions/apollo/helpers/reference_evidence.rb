@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'digest/sha2'
 require 'legion/extensions/apollo/settings'
 
 module Legion
@@ -12,6 +13,15 @@ module Legion
           extend Legion::Settings::Helper
 
           class << self
+            # Match an approved topic to one complete domain without sending
+            # the human's wording to the service database.
+            def topic_digest(topic:, **)
+              return unless topic.is_a?(String) && topic.valid_encoding? && (topic.encoding == Encoding::UTF_8 || topic.ascii_only?)
+
+              value = topic.encode(Encoding::UTF_8).unicode_normalize(:nfkc).downcase(:fold).gsub(/[[:space:]]+/, ' ').strip
+              Digest::SHA256.hexdigest(value) unless value.empty?
+            end
+
             def reference_evidence(scope:, references:, cues:, limit: Legion::Extensions::Apollo::MAX_REFERENCE_RESULTS, **)
               return [] unless block_given?
               raise ArgumentError, 'reference_evidence must be an object' unless settings[:reference_evidence].is_a?(Hash)

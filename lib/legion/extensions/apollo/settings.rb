@@ -89,6 +89,7 @@ module Legion
           },
           expertise:     {
             aggregate_batch_size:      250,
+            departure_domain_limit:    8192,
             initial_proficiency:       0.0,
             min_agents_at_risk:        2,
             critical_domain_threshold: 3,

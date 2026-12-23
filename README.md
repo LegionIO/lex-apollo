@@ -67,6 +67,22 @@ client.domains_at_risk(min_agents: 2)
 client.agent_profile(agent_id: 'my-agent-001')
 ```
 
+### Departure checks for existing plans
+
+A local job with an authorized plan can ask `Runners::Expertise.departure_risk`
+whether a confirmed departure removed the only recorded expert for its topic.
+The job supplies a reader for current membership, its requester and capability,
+the selected transition and a digest from `Helpers::ReferenceEvidence.topic_digest`.
+The reader must return the same transition before and after the database read.
+An incoming broadcast alone cannot authorize this check.
+
+Apollo requires a current, confirmed global entry from that agent. It compares
+complete normalized domains locally and abstains on missing evidence, another
+expert, a rejoin, an unavailable service database or an exceeded domain budget.
+The only positive result is a transition ID and `action: :verify_alternative`.
+No task topic enters the SQL query. The check runs within the existing local
+job and does not register a separate remote runner, notification or tool.
+
 ### Maintenance
 
 ```ruby
@@ -267,6 +283,7 @@ extension. A partial section changes only the specified keys.
 | `entity_watchdog.history_batches`, `entity_watchdog.min_history_entries` | 4, 100 | Retain successful log fingerprints up to the larger of `log_limit × history_batches` and `min_history_entries`. Set both to zero to disable retention. |
 | `maintenance.reembed_limit` | 100 | Select the default re-embedding batch size. The existing request range is 1 through 1000. |
 | `expertise.aggregate_batch_size` | 250 | Read and refresh this many agent and domain pairs per batch. Use a positive integer. Shutdown pauses between batches. The next run recomputes all groups. |
+| `expertise.departure_domain_limit` | 8192 | Maximum distinct domains to compare for one approved departure. Overflow returns no risk claim. Use a positive integer. |
 | `expertise.critical_domain_threshold` | 3 | Raise departure severity to critical above this many sole-expert domains. |
 
 Reference counts, envelope depth, derived tag count and corroboration scan

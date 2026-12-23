@@ -3,6 +3,7 @@
 require 'legion/data'
 require 'legion/logging/helper'
 require 'legion/settings/helper'
+require 'legion/extensions/apollo/helpers/expertise_coverage'
 
 module Legion
   module Extensions
@@ -12,6 +13,7 @@ module Legion
           include Legion::Data::Helper
           include Legion::Logging::Helper
           include Legion::Settings::Helper
+          extend Legion::Extensions::Apollo::Helpers::ExpertiseCoverage
           extend self
 
           def get_expertise(domain:, min_proficiency: settings[:expertise][:initial_proficiency], **)
@@ -50,7 +52,7 @@ module Legion
           def aggregate(**)
             return expertise_deferred(processed: 0) if Legion::Settings[:client][:shutting_down]
 
-            unless data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry) && defined?(Legion::Data::Model::Apollo::Expertise)
+            unless expertise_models_ready?
               log.warn('Apollo Expertise.aggregate skipped: apollo_data_not_available')
               return { success: false, error: 'apollo_data_not_available' }
             end

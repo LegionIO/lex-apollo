@@ -2,7 +2,12 @@
 
 ## [0.4.56] - 2026-12-23
 
+### Added
+- Let an authorized local plan check a confirmed departure against current, public expertise. A sole match requests independent verification. No notice, tool or remote action is registered.
+
 ### Fixed
+- Count distinct expertise owners in one query for the existing departure report. An equivalent Unicode domain held by another agent prevents a sole-expert claim for a plan.
+- Keep retry counting and settlement with the host subscription. Use the host’s task-aware publisher when available and retain RPC reply fields on older hosts.
 - Refresh expertise in batches of agent and domain pairs. The default `expertise.aggregate_batch_size` is 250. Preserve newer ingestion, refresh existing activity timestamps and stop between batches during shutdown.
 
 ## [0.4.55] - 2026-12-21
