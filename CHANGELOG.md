@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.56] - 2026-12-23
+
+### Fixed
+- Refresh expertise in batches of agent and domain pairs. The default `expertise.aggregate_batch_size` is 250. Preserve newer ingestion, refresh existing activity timestamps and stop between batches during shutdown.
+
 ## [0.4.55] - 2026-12-21
 
 ### Added

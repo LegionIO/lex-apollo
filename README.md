@@ -266,6 +266,7 @@ extension. A partial section changes only the specified keys.
 | `gas.min_synthesis_facts` | 2 | Set the minimum facts required for a synthesis. Values below two are invalid. |
 | `entity_watchdog.history_batches`, `entity_watchdog.min_history_entries` | 4, 100 | Retain successful log fingerprints up to the larger of `log_limit × history_batches` and `min_history_entries`. Set both to zero to disable retention. |
 | `maintenance.reembed_limit` | 100 | Select the default re-embedding batch size. The existing request range is 1 through 1000. |
+| `expertise.aggregate_batch_size` | 250 | Read and refresh this many agent and domain pairs per batch. Use a positive integer. Shutdown pauses between batches. The next run recomputes all groups. |
 | `expertise.critical_domain_threshold` | 3 | Raise departure severity to critical above this many sole-expert domains. |
 
 Reference counts, envelope depth, derived tag count and corroboration scan
