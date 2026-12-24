@@ -3,6 +3,7 @@
 require 'legion/data'
 require 'legion/extensions/apollo/client'
 require 'legion/extensions/apollo/helpers/entry_visibility'
+require 'legion/extensions/apollo/helpers/expertise_coverage'
 
 module Legion
   module Extensions
@@ -41,11 +42,9 @@ module Legion
           def handle_mesh_departure(agent_id:, **)
             return unless data_connected? == true && defined?(Legion::Data::Model::Apollo::Expertise)
 
-            sole_expert_domains = Legion::Data::Model::Apollo::Expertise
-                                  .where(agent_id: agent_id)
-                                  .all
-                                  .select { |e| sole_expert?(e.domain, agent_id) }
-                                  .map(&:domain)
+            sole_expert_domains = Legion::Extensions::Apollo::Helpers::ExpertiseCoverage.sole_domains(
+              expertise: Legion::Data::Model::Apollo::Expertise, agent_id: agent_id
+            ).select_map(:domain)
 
             return nil if sole_expert_domains.empty?
 
@@ -58,16 +57,6 @@ module Legion
               domains_at_risk: sole_expert_domains,
               severity:        sole_expert_domains.size > threshold ? :critical : :warning
             }
-          end
-
-          private
-
-          def sole_expert?(domain, agent_id)
-            count = Legion::Data::Model::Apollo::Expertise
-                    .where(domain: domain)
-                    .exclude(agent_id: agent_id)
-                    .count
-            count.zero?
           end
         end
       end

@@ -50,6 +50,101 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Expertise, :apollo_database 
   end
 
   describe '#aggregate' do
+    def aggregate_page(size:, **)
+      current = Legion::Extensions::Apollo.settings
+      allow(runner).to receive(:settings).and_return(current.merge(expertise: current.fetch(:expertise).merge(aggregate_batch_size: size)))
+    end
+
+    def observe_sql(**, &)
+      logger = Object.new
+      logger.define_singleton_method(:info, &)
+      database.loggers << logger
+    end
+
+    it 'refreshes unchanged scores and writes changed values once per batch across both agents and domains' do
+      aggregate_page(size: 3)
+      rows = Array.new(8) do |i|
+        agent = "worker-#{i % 2}"
+        domain = "skill-#{i / 2}"
+        entry_model.create(source_agent: agent, knowledge_domain: domain, confidence: 0.5)
+        expertise_model.create(agent_id: agent, domain: domain, proficiency: 0.5, entry_count: 1, last_active_at: Time.utc(2001))
+      end
+      entry_model.create(source_agent: 'worker-1', knowledge_domain: 'skill-0', confidence: 0.25)
+      statements = []
+      observe_sql { |sql| statements << sql if sql.include?('apollo_expertise') }
+
+      expect(runner.aggregate).to include(success: true, agents: 2, domains: 4)
+      expect(statements.grep(/SELECT/i).size).to eq(3)
+      updates = statements.grep(/UPDATE/i)
+      expect(updates.size).to eq(3)
+      expect(updates.grep(/proficiency/i).size).to eq(1)
+      expect(rows.map { |row| row.refresh.entry_count }).to eq([1, 2, 1, 1, 1, 1, 1, 1])
+      expect(rows.fetch(1).proficiency).to be_within(0.000001).of(0.375 * Math.log2(3))
+      expect(rows.map(&:last_active_at)).to all(be > Time.utc(2001))
+    end
+
+    it 'inserts missing groups in bounded batches and preserves unrelated rows, duplicate keys and timestamps newer than the scan' do
+      aggregate_page(size: 4)
+      9.times { |i| entry_model.create(source_agent: "worker-#{i}", knowledge_domain: 'ruby', confidence: 0.72) }
+      untouched = expertise_model.create(agent_id: 'absent', domain: 'ruby', entry_count: 41)
+      first = expertise_model.create(agent_id: 'worker-0', domain: 'ruby', entry_count: 42)
+      duplicate = expertise_model.create(agent_id: 'worker-0', domain: 'ruby', entry_count: 43)
+      active = expertise_model.create(agent_id: 'worker-1', domain: 'ruby', entry_count: 44, last_active_at: Time.now + 300)
+      writes = []
+      observe_sql { |sql| writes << sql if sql.match?(/INSERT INTO .*apollo_expertise/i) }
+
+      expect(runner.aggregate).to include(success: true, agents: 9, domains: 1)
+      expect(writes.size).to be <= 3
+      expect(runner.aggregate).to include(success: true, agents: 9, domains: 1)
+      expect(expertise_model.count).to eq(11)
+      expect([untouched, first, duplicate, active].map { |row| row.refresh.entry_count }).to eq([41, 1, 43, 44])
+    end
+
+    it 'stops at a batch boundary on shutdown, skips new scans and recomputes the rest on restart' do
+      aggregate_page(size: 2)
+      7.times { |i| entry_model.create(source_agent: "worker-#{i}", knowledge_domain: 'ruby', confidence: 0.72) }
+      scans = []
+      original = Legion::Settings[:client][:shutting_down]
+      interrupt = true
+      observe_sql do |sql|
+        scans << sql if sql.match?(/SELECT .*apollo_entries.*GROUP BY/i)
+        Legion::Settings[:client][:shutting_down] = true if interrupt && sql.match?(/INSERT INTO .*apollo_expertise/i)
+      end
+
+      expect(runner.aggregate).to include(success: false, deferred: true, reason: :shutting_down)
+      expect(expertise_model.count).to eq(2)
+      expect(runner.aggregate).to include(success: false, deferred: true, reason: :shutting_down)
+      expect(scans.size).to eq(1)
+      interrupt = false
+      Legion::Settings[:client][:shutting_down] = false
+      expect(runner.aggregate).to include(success: true, agents: 7, domains: 1)
+      expect(expertise_model.count).to eq(7)
+    ensure
+      Legion::Settings[:client][:shutting_down] = original
+    end
+
+    it 'rejects an invalid batch size before touching any groups' do
+      aggregate_page(size: 0)
+      expect { runner.aggregate }.to raise_error(ArgumentError, /aggregate_batch_size/)
+    end
+
+    it 'leaves a newly ingested pair intact when the write lands between batch selection and insertion' do
+      entry_model.create(source_agent: 'worker-1', knowledge_domain: 'ruby', confidence: 0.8)
+      entry_model.create(source_agent: 'worker-2', knowledge_domain: 'ruby', confidence: 0.9)
+      writer = expertise_model
+      inserted = false
+      observe_sql do |sql|
+        next if inserted || !sql.match?(/SELECT .*apollo_expertise/i)
+
+        inserted = true
+        writer.create(agent_id: 'worker-1', domain: 'ruby', entry_count: 2, proficiency: 0.92, last_active_at: Time.now)
+      end
+
+      expect(runner.aggregate).to include(success: true, agents: 2, domains: 1)
+      expect(inserted).to be(true)
+      expect(expertise_model.order(:agent_id).select_map(:entry_count)).to eq([2, 1])
+    end
+
     it 'returns an explicit error when canonical Apollo models are unavailable' do
       hide_const('Legion::Data::Model::Apollo')
 
