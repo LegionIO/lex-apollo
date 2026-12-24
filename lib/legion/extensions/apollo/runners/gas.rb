@@ -277,7 +277,7 @@ module Legion
           end
 
           def gas_llm_classify_relation(fact, entry)
-            prompt = <<~PROMPT
+            prompt = <<~PROMPT.strip
               Classify the relationship between these two knowledge entries.
               Valid types: #{RELATION_TYPES.join(', ')}
 
@@ -287,8 +287,9 @@ module Legion
               Return JSON with relation_type and confidence (0.0-1.0).
             PROMPT
 
+            log.unknown "action=gaia_llm_call source=lex-apollo operation=gas_relate api=structured input_bytes=#{prompt.bytesize}"
             result = Legion::LLM::Inference::GaiaCaller.structured(
-              message: prompt.strip,
+              message: prompt,
               schema:  {
                 type:       :object,
                 properties: {
@@ -334,7 +335,7 @@ module Legion
           def gas_llm_synthesize(facts)
             facts_text = facts.each_with_index.map { |f, i| "[#{i}] (#{f[:content_type]}) #{f[:content]}" }.join("\n")
 
-            prompt = <<~PROMPT
+            prompt = <<~PROMPT.strip
               Given these knowledge entries, generate derivative insights (inferences, implications, or connections).
               Each synthesis should combine information from multiple sources.
 
@@ -344,8 +345,9 @@ module Legion
               Return JSON with a "synthesis" array where each item has: content (string), content_type (inference/implication/connection), source_indices (array of entry indices used).
             PROMPT
 
+            log.unknown "action=gaia_llm_call source=lex-apollo operation=gas_synthesize api=structured input_bytes=#{prompt.bytesize}"
             result = Legion::LLM::Inference::GaiaCaller.structured(
-              message: prompt.strip,
+              message: prompt,
               schema:  {
                 type:       :object,
                 properties: {
@@ -401,15 +403,16 @@ module Legion
           end
 
           def gas_llm_comprehend(messages, response)
-            prompt = <<~PROMPT
+            prompt = <<~PROMPT.strip
               Extract distinct facts from this exchange. Return JSON array of {content:, content_type:} where content_type is one of: fact, concept, procedure, association.
 
               User: #{messages.last&.dig(:content)}
               Assistant: #{response}
             PROMPT
 
+            log.unknown "action=gaia_llm_call source=lex-apollo operation=gas_comprehend api=structured input_bytes=#{prompt.bytesize}"
             result = Legion::LLM::Inference::GaiaCaller.structured(
-              message: prompt.strip,
+              message: prompt,
               schema:  {
                 type:       :object,
                 properties: {

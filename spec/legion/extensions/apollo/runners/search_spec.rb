@@ -39,6 +39,14 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Search, :apollo_database do
     expect(results.first[:tags]).to eq(['best'])
   end
 
+  it 'excludes superseded and expired rows before taking the nearest match' do
+    insert_entry(is_latest: false)
+    insert_entry(expires_at: Time.now - 60)
+    current = insert_entry(vector: [0.8, 0.6], expires_at: Time.now + 60)
+
+    expect(search(limit: 1)).to contain_exactly(include(id: current))
+  end
+
   it 'excludes private GAIA and previously promoted relationship rows before semantic ranking' do
     [%w[gaia response-attribution], %w[gaia_lifecycle], %w[partner preference], %w[self-knowledge behavior],
      %w[bond calibration], %w[theory_of_mind agent_model], %w[trust trust_entry], %w[social_graph reputation],
@@ -159,6 +167,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Search, :apollo_database do
     statements = ApolloSpecOutput.parse(stdout)
     expect(statements[:search]).to include('AS MATERIALIZED', 'vector_dims', 'vector_norm', "quoted''entry", 'identity_group_memberships')
     expect(statements[:search]).to match(/jsonb_path_exists.*embedding <=> CAST.*LIMIT 2/m)
+    expect(statements[:search]).to match(/is_latest.*expires_at.*embedding <=> CAST.*LIMIT 2/m)
     expect(statements[:graph]).to include('WITH RECURSIVE', 'row_number()', 'identity_group_memberships')
     expect(statements[:graph].scan('gaia_private').size).to eq(2)
   end

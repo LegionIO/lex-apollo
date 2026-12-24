@@ -39,6 +39,36 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
   describe 'GAIA state boundaries', :apollo_database do
     include_context 'persisted knowledge'
 
+    it 'keeps staged evidence out of ordinary search, browse, confidence boosts and access logs' do
+      pending = runner.handle_ingest(content: 'Provisional observation', is_latest: false)
+      expect(pending).to include(success: true, status: 'candidate')
+      staged = entry_model[pending.fetch(:entry_id)]
+      expect(staged.is_latest).to be(false)
+      confidence = staged.confidence
+      current = persisted_entry(content: 'Verified observation')
+      persisted_entry(content: 'Expired observation', expires_at: Time.now - 60, created_at: Time.now + 1)
+
+      expect(runner.query_knowledge(query: 'observation', limit: 1)[:entries]).to contain_exactly(include(id: current.id))
+      expect(runner.query_knowledge(query: '')[:entries]).to contain_exactly(include(id: current.id))
+      expect(runner.retrieve_relevant(query: 'observation')[:entries]).to contain_exactly(include(id: current.id))
+      expect(staged.refresh.confidence).to eq(confidence)
+      expect(staged.access_count).to be_zero
+      expect(Legion::Data::Model::Apollo::AccessLog.where(action: 'query').select_map(:entry_id)).to eq([current.id])
+      expect(entry_model.count).to eq(3)
+    end
+
+    it 'narrows an in-process retrieval to the requested visible IDs before ranking' do
+      unrelated = persisted_entry(content: 'Other document')
+      foreign = persisted_entry(content: 'Other private document', access_scope: 'private', identity_principal_id: 17)
+      selected = persisted_entry(content: 'Selected document', access_scope: 'private', identity_principal_id: 18)
+      args = { query: 'document', limit: 1, requesting_principal_id: 18 }
+
+      expect(runner.retrieve_relevant(**args, entry_ids: [foreign.id, selected.id])[:entries]).to contain_exactly(include(id: selected.id))
+      expect(runner.retrieve_relevant(**args, entry_ids: [])[:entries]).to be_empty
+      expect(unrelated.refresh.confidence).to eq(0.8)
+      expect(foreign.refresh.confidence).to eq(0.8)
+    end
+
     it 'keeps graph visibility and storage helpers available on hosted and direct readers' do
       persisted_entry(content: 'protected', tags: Legion::JSON.dump(%w[gaia response-attribution]))
       visible = persisted_entry(content: 'visible')

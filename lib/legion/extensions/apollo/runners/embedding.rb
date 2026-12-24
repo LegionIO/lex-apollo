@@ -17,6 +17,11 @@ module Legion
           extend self
 
           def generate(text:, task: :document, provider: nil, model: nil, instance: nil, dimensions: nil, **)
+            log.unknown do
+              purpose = %w[document query].find { |kind| kind == task || kind.to_sym == task }
+              bytes = " input_bytes=#{text.bytesize}" if text.is_a?(String)
+              "action=gaia_llm_call source=lex-apollo operation=generate_embedding api=embed task=#{purpose || :other}#{bytes}"
+            end
             result = Legion::LLM::Call::Embeddings.generate(
               text: text, task: task, provider: provider, model: model, instance: instance, dimensions: dimensions
             )

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.57] - 2026-12-24
+
+### Fixed
+- Let local retrieval narrow the ranked candidates to a set of entry IDs within the existing ownership and visibility checks.
+- Log a native `gaia_llm_call` event at the `unknown` level before embedding, entity extraction, contradiction checks and GAS model calls. Include operation and input size without source text.
+- Exclude superseded and expired entries before semantic ranking and chronological browsing. These rows receive no query boosts or access records.
+- Allow a local writer to stage new candidates with `is_latest: false` until it confirms their source revision. Duplicate writes preserve the existing entry's visibility.
+
 ## [0.4.55] - 2026-12-21
 
 ### Added
