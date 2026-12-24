@@ -29,7 +29,7 @@ Gem::Specification.new do |spec|
   spec.add_dependency 'legion-llm', '>= 0.16.18'
   spec.add_dependency 'legion-logging', '>= 1.5.0'
   spec.add_dependency 'legion-settings', '>= 1.4.5'
-  spec.add_dependency 'legion-transport', '>= 1.4.31'
+  spec.add_dependency 'legion-transport', '>= 1.4.32'
 
   spec.add_development_dependency 'rspec', '~> 3.0'
   spec.add_development_dependency 'rubocop'

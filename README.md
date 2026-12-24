@@ -302,7 +302,7 @@ The extension registers `Legion::Extensions::Apollo.default_settings` with the s
 ### Client mode
 - Ruby >= 3.4
 - `legion-settings >= 1.4.5`
-- RabbitMQ (via `legion-transport >= 1.4.31`)
+- RabbitMQ (via `legion-transport >= 1.4.32`)
 
 ### Service mode
 - PostgreSQL with pgvector (including `vector_norm`) or SQLite with JSON and window-function support

@@ -3,6 +3,7 @@
 ## [0.4.57] - 2026-12-24
 
 ### Fixed
+- Require `legion-transport >= 1.4.32` for `Message#publish!` and `Legion::Transport::PublishRejected` when dispatching queries, ingestion and writeback.
 - Let local retrieval narrow the ranked candidates to a set of entry IDs within the existing ownership and visibility checks.
 - Log a native `gaia_llm_call` event at the `unknown` level before embedding, entity extraction, contradiction checks and GAS model calls. Include operation and input size without source text.
 - Exclude superseded and expired entries before semantic ranking and chronological browsing. These rows receive no query boosts or access records.
