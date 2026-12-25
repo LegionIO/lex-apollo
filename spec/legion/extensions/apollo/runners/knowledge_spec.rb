@@ -36,6 +36,51 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
     end
   end
 
+  describe 'retrieval confidence with stale rankings', :apollo_database do
+    include_context 'persisted knowledge'
+
+    %i[handle_query retrieve_relevant].each do |operation|
+      it "preserves both configured boosts when #{operation} resumes after another retrieval" do
+        configured = runner.send(:settings)
+        configured = configured.merge(confidence: configured[:confidence].merge(retrieval_boost: 0.07))
+        allow(runner).to receive(:settings).and_return(configured)
+        ordinary = persisted_entry(confidence: 0.5)
+        near_cap = persisted_entry(content: 'Near cap', confidence: 0.97)
+        at_cap = persisted_entry(content: 'At cap', confidence: 1.0)
+        excluded = persisted_entry(content: 'Other owner', access_scope: 'private', identity_principal_id: 17)
+        other = operation == :handle_query ? :retrieve_relevant : :handle_query
+        interleaved = false
+        first_id = nil
+        allow(Legion::Extensions::Apollo::Runners::Search).to receive(:semantic_search).and_wrap_original do |search, **options|
+          result = search.call(**options)
+          unless interleaved
+            interleaved = true
+            first_id = result.fetch(:entries).first.fetch(:id)
+            expect(runner.public_send(other, query: 'Ruby', requesting_principal_id: 0))
+              .to include(success: true, count: 3)
+          end
+          result
+        end
+
+        result = runner.public_send(operation, query: 'Ruby', requesting_principal_id: 0)
+
+        expect(result).to include(success: true, count: 3)
+        expect(result.fetch(:entries)).to contain_exactly(
+          include(id: ordinary.id, confidence: 0.5),
+          include(id: near_cap.id, confidence: 0.97),
+          include(id: at_cap.id, confidence: 1.0)
+        )
+        expect(ordinary.refresh.confidence).to be_within(0.000001).of(0.64)
+        expect(near_cap.refresh.confidence).to eq(1.0)
+        expect(at_cap.refresh.confidence).to eq(1.0)
+        expect([ordinary, near_cap, at_cap].map(&:access_count)).to eq([1, 1, 1])
+        expect(excluded.refresh.confidence).to eq(0.8)
+        expect(excluded.access_count).to be_zero
+        expect(Legion::Data::Model::Apollo::AccessLog.where(action: 'query').select_map(:entry_id)).to eq([first_id])
+      end
+    end
+  end
+
   describe 'GAIA state boundaries', :apollo_database do
     include_context 'persisted knowledge'
 

@@ -379,7 +379,7 @@ module Legion
 
             entries.each do |entry|
               Legion::Data::Model::Apollo::Entry.where(id: entry[:id]).update(
-                confidence: confidence_apply_retrieval_boost(confidence: entry[:confidence]),
+                confidence: confidence_apply_retrieval_boost(confidence: Sequel[:confidence]),
                 updated_at: Time.now
               )
             end
@@ -672,7 +672,7 @@ module Legion
           def knowledge_boost_entry_after_query(entry:, **)
             Legion::Data::Model::Apollo::Entry.where(id: entry[:id]).update(
               access_count: Sequel.expr(:access_count) + 1,
-              confidence:   confidence_apply_retrieval_boost(confidence: entry[:confidence]),
+              confidence:   confidence_apply_retrieval_boost(confidence: Sequel[:confidence]),
               updated_at:   Time.now
             )
           end
