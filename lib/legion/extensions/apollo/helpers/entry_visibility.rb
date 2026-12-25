@@ -92,6 +92,12 @@ module Legion
             Sequel.&(shared, entry_access_scope(requesting_principal_id: requesting_principal_id))
           end
 
+          # Apply before ranking or limiting. Historical rows remain available
+          # to the writer for content deduplication and revision history.
+          def current_entry(**)
+            Sequel.&({ is_latest: true }, Sequel.|({ expires_at: nil }, Sequel[:expires_at] > ::Time.now))
+          end
+
           # Previous clients could promote local records as global. Filter each
           # candidate before ranking, graph expansion, export or re-embedding.
           # The only interpolated values are fixed schema names and tag constants.

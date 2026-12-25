@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'sequel'
 require 'legion/settings/helper'
 
 module Legion
@@ -15,7 +16,10 @@ module Legion
           private
 
           def confidence_apply_retrieval_boost(confidence:, **)
-            [confidence + settings[:confidence][:retrieval_boost], 1.0].min
+            boosted = confidence + settings[:confidence][:retrieval_boost]
+            return [boosted, 1.0].min if boosted.is_a?(Numeric)
+
+            Sequel.case({ boosted > 1.0 => 1.0 }, boosted)
           end
 
           def confidence_apply_corroboration_boost(confidence:, weight: 1.0, **)

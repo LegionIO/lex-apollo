@@ -103,6 +103,14 @@ Automatic writeback checks research tool calls in `Legion::LLM::Inference::Respo
 
 ### Search tools
 
+Semantic searches and chronological browsing select current, unexpired entries
+before applying the requested limit. A local writer can pass `is_latest: false`
+to `handle_ingest` to stage a new candidate until its source revision is ready.
+The writer owns publication of that revision. Duplicate writes leave the
+existing entry's visibility unchanged. Historical entries remain stored.
+Local callers of `retrieve_relevant` can pass `entry_ids` to search a subset of
+the entries already visible to them. An empty list matches nothing.
+
 On a LegionIO host, `Knowledge.query_knowledge`, `Knowledge.handle_query` and
 `Knowledge.retrieve_relevant` accept a `query` field. The deferred tools
 `Request.query` and `Request.retrieve` accept `text` instead.
@@ -294,7 +302,7 @@ The extension registers `Legion::Extensions::Apollo.default_settings` with the s
 ### Client mode
 - Ruby >= 3.4
 - `legion-settings >= 1.4.5`
-- RabbitMQ (via `legion-transport >= 1.4.31`)
+- RabbitMQ (via `legion-transport >= 1.4.32`)
 
 ### Service mode
 - PostgreSQL with pgvector (including `vector_norm`) or SQLite with JSON and window-function support

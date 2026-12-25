@@ -21,6 +21,8 @@ database.create_table(:apollo_entries) do
   Integer :identity_id
   Integer :embedding_dimensions
   Integer :access_count, default: 0
+  TrueClass :is_latest, null: false, default: true
+  DateTime :expires_at
   DateTime :created_at, default: Sequel::CURRENT_TIMESTAMP
   DateTime :updated_at
   DateTime :confirmed_at

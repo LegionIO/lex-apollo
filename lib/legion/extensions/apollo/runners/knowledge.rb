@@ -197,6 +197,7 @@ module Legion
                                                  identity_canonical_name: identity[:canonical_name])
 
             context = (context.is_a?(Hash) ? context : {}).merge(source_model: source_model) unless source_model.nil?
+            metadata[:is_latest] = options.fetch(:is_latest, true) == true
             result = knowledge_persist_ingest(content: content, content_type: content_type.to_s, context: context,
                                               metadata: metadata, content_hash: hash,
                                               embedding: document[:vector], provenance: document[:provenance])
@@ -368,6 +369,7 @@ module Legion
               tag_match: tag_match, exclude_source_agents: Array(exclude_source_agents).map(&:to_s),
               domain: domain&.to_s, requesting_principal_id: requesting_principal_id&.to_i
             }
+            query_options[:entry_ids] = options[:entry_ids] if options.key?(:entry_ids)
             search = Legion::Extensions::Apollo::Runners::Search.semantic_search(
               embedding: embedding[:vector], provenance: embedding[:provenance], **query_options
             )
@@ -377,7 +379,7 @@ module Legion
 
             entries.each do |entry|
               Legion::Data::Model::Apollo::Entry.where(id: entry[:id]).update(
-                confidence: confidence_apply_retrieval_boost(confidence: entry[:confidence]),
+                confidence: confidence_apply_retrieval_boost(confidence: Sequel[:confidence]),
                 updated_at: Time.now
               )
             end
@@ -597,6 +599,7 @@ module Legion
                 source_context:          Legion::JSON.dump(context.is_a?(Hash) ? context : {}),
                 tags:                    storage_serialize_tags(tags: metadata[:tags]),
                 status:                  'candidate',
+                is_latest:               metadata.fetch(:is_latest, true),
                 knowledge_domain:        metadata[:domain],
                 submitted_by:            metadata[:submitted_by],
                 submitted_from:          metadata[:submitted_from],
@@ -632,7 +635,7 @@ module Legion
           def knowledge_list_entries_chronologically(query:, limit:, status:, status_defaulted:, tags:, domain:, # rubocop:disable Metrics/ParameterLists
                                                      min_confidence:, tag_match:, requesting_principal_id: nil, exclude_source_agents: [], **)
             log.debug("Apollo Knowledge.list_entries_chronologically limit=#{limit} statuses=#{Array(status).join(',')} status_defaulted=#{status_defaulted} tags=#{Array(tags).size} domain=#{domain || 'nil'}") # rubocop:disable Layout/LineLength
-            entries = Legion::Data::Model::Apollo::Entry.exclude(status: 'archived')
+            entries = Legion::Data::Model::Apollo::Entry.exclude(status: 'archived').where(current_entry)
                                                         .where(entry_visibility(requesting_principal_id: requesting_principal_id))
             requested = Array(status).map(&:to_s).reject(&:empty?)
             entries = entries.where(status: requested) unless status_defaulted || requested.empty?
@@ -669,7 +672,7 @@ module Legion
           def knowledge_boost_entry_after_query(entry:, **)
             Legion::Data::Model::Apollo::Entry.where(id: entry[:id]).update(
               access_count: Sequel.expr(:access_count) + 1,
-              confidence:   confidence_apply_retrieval_boost(confidence: entry[:confidence]),
+              confidence:   confidence_apply_retrieval_boost(confidence: Sequel[:confidence]),
               updated_at:   Time.now
             )
           end

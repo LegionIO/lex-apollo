@@ -36,8 +36,83 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
     end
   end
 
+  describe 'retrieval confidence with stale rankings', :apollo_database do
+    include_context 'persisted knowledge'
+
+    %i[handle_query retrieve_relevant].each do |operation|
+      it "preserves both configured boosts when #{operation} resumes after another retrieval" do
+        configured = runner.send(:settings)
+        configured = configured.merge(confidence: configured[:confidence].merge(retrieval_boost: 0.07))
+        allow(runner).to receive(:settings).and_return(configured)
+        ordinary = persisted_entry(confidence: 0.5)
+        near_cap = persisted_entry(content: 'Near cap', confidence: 0.97)
+        at_cap = persisted_entry(content: 'At cap', confidence: 1.0)
+        excluded = persisted_entry(content: 'Other owner', access_scope: 'private', identity_principal_id: 17)
+        other = operation == :handle_query ? :retrieve_relevant : :handle_query
+        interleaved = false
+        first_id = nil
+        allow(Legion::Extensions::Apollo::Runners::Search).to receive(:semantic_search).and_wrap_original do |search, **options|
+          result = search.call(**options)
+          unless interleaved
+            interleaved = true
+            first_id = result.fetch(:entries).first.fetch(:id)
+            expect(runner.public_send(other, query: 'Ruby', requesting_principal_id: 0))
+              .to include(success: true, count: 3)
+          end
+          result
+        end
+
+        result = runner.public_send(operation, query: 'Ruby', requesting_principal_id: 0)
+
+        expect(result).to include(success: true, count: 3)
+        expect(result.fetch(:entries)).to contain_exactly(
+          include(id: ordinary.id, confidence: 0.5),
+          include(id: near_cap.id, confidence: 0.97),
+          include(id: at_cap.id, confidence: 1.0)
+        )
+        expect(ordinary.refresh.confidence).to be_within(0.000001).of(0.64)
+        expect(near_cap.refresh.confidence).to eq(1.0)
+        expect(at_cap.refresh.confidence).to eq(1.0)
+        expect([ordinary, near_cap, at_cap].map(&:access_count)).to eq([1, 1, 1])
+        expect(excluded.refresh.confidence).to eq(0.8)
+        expect(excluded.access_count).to be_zero
+        expect(Legion::Data::Model::Apollo::AccessLog.where(action: 'query').select_map(:entry_id)).to eq([first_id])
+      end
+    end
+  end
+
   describe 'GAIA state boundaries', :apollo_database do
     include_context 'persisted knowledge'
+
+    it 'keeps staged evidence out of ordinary search, browse, confidence boosts and access logs' do
+      pending = runner.handle_ingest(content: 'Provisional observation', is_latest: false)
+      expect(pending).to include(success: true, status: 'candidate')
+      staged = entry_model[pending.fetch(:entry_id)]
+      expect(staged.is_latest).to be(false)
+      confidence = staged.confidence
+      current = persisted_entry(content: 'Verified observation')
+      persisted_entry(content: 'Expired observation', expires_at: Time.now - 60, created_at: Time.now + 1)
+
+      expect(runner.query_knowledge(query: 'observation', limit: 1)[:entries]).to contain_exactly(include(id: current.id))
+      expect(runner.query_knowledge(query: '')[:entries]).to contain_exactly(include(id: current.id))
+      expect(runner.retrieve_relevant(query: 'observation')[:entries]).to contain_exactly(include(id: current.id))
+      expect(staged.refresh.confidence).to eq(confidence)
+      expect(staged.access_count).to be_zero
+      expect(Legion::Data::Model::Apollo::AccessLog.where(action: 'query').select_map(:entry_id)).to eq([current.id])
+      expect(entry_model.count).to eq(3)
+    end
+
+    it 'narrows an in-process retrieval to the requested visible IDs before ranking' do
+      unrelated = persisted_entry(content: 'Other document')
+      foreign = persisted_entry(content: 'Other private document', access_scope: 'private', identity_principal_id: 17)
+      selected = persisted_entry(content: 'Selected document', access_scope: 'private', identity_principal_id: 18)
+      args = { query: 'document', limit: 1, requesting_principal_id: 18 }
+
+      expect(runner.retrieve_relevant(**args, entry_ids: [foreign.id, selected.id])[:entries]).to contain_exactly(include(id: selected.id))
+      expect(runner.retrieve_relevant(**args, entry_ids: [])[:entries]).to be_empty
+      expect(unrelated.refresh.confidence).to eq(0.8)
+      expect(foreign.refresh.confidence).to eq(0.8)
+    end
 
     it 'keeps graph visibility and storage helpers available on hosted and direct readers' do
       persisted_entry(content: 'protected', tags: Legion::JSON.dump(%w[gaia response-attribution]))

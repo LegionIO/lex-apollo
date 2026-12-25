@@ -66,9 +66,18 @@ module Legion
                              tag_match: settings[:query][:tag_match], **filters)
             conditions = [
               entry_visibility(requesting_principal_id: filters[:requesting_principal_id]),
+              current_entry,
               Sequel[:confidence] >= min_confidence
             ]
             conditions << { status: Array(statuses).map(&:to_s) } unless Array(statuses).empty?
+            if filters.key?(:entry_ids)
+              ids = filters[:entry_ids]
+              unless ids.is_a?(Array) && ids.all? { |id| id.is_a?(Integer) || id.is_a?(String) }
+                raise ArgumentError, 'Apollo entry IDs must be an array of integers or strings'
+              end
+
+              conditions << { id: ids }
+            end
             conditions << { knowledge_domain: filters[:domain] } if filters[:domain]
             conditions << storage_tag_filter(tags: filters[:tags], tag_match: tag_match) unless Array(filters[:tags]).empty?
             conditions << Sequel.|({ source_agent: nil }, Sequel.~(source_agent: filters[:exclude_source_agents])) if filters[:exclude_source_agents]&.any?
