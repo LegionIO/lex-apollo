@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.4.58] - 2026-12-24
+## [0.4.60] - 2026-12-27
 
 ### Fixed
 - Apply retrieval confidence boosts to the current stored value, preserving concurrent increments and the 1.0 cap without additional database requests.
