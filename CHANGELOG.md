@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.4.56] - 2026-12-23
+## [0.4.59] - 2026-12-27
 
 ### Added
 - Let an authorized local plan check a confirmed departure against current, public expertise. A sole match requests independent verification. No notice, tool or remote action is registered.
