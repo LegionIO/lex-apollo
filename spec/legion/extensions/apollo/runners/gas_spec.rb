@@ -3,6 +3,7 @@
 require 'spec_helper'
 require 'open3'
 require 'rbconfig'
+require 'tmpdir'
 require 'legion/extensions/apollo/runners/gas'
 
 RSpec.describe Legion::Extensions::Apollo::Runners::Gas, :apollo_database do
@@ -46,9 +47,12 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Gas, :apollo_database do
       result = Legion::Extensions::Apollo::Runners::Gas.process(**Legion::JSON.load($stdin.read))
       puts "APOLLO_RESULT=#{Legion::JSON.dump(result)}"
     RUBY
-    stdout, stderr, status = Open3.capture3(RbConfig.ruby, '-Ilib', '-e', script, stdin_data: Legion::JSON.dump(audit_event))
-    expect(status).to be_success, stderr
-    expect(ApolloSpecOutput.parse(stdout)).to include(success: true, phases_completed: 0, reason: 'disabled')
+    Dir.mktmpdir('apollo-gas-settings') do |directory|
+      environment = { 'LEGION_SETTINGS_DIRS' => directory, 'LEGION_DNS_BOOTSTRAP' => 'false' }
+      stdout, stderr, status = Open3.capture3(environment, RbConfig.ruby, '-Ilib', '-e', script, stdin_data: Legion::JSON.dump(audit_event))
+      expect(status).to be_success, stderr
+      expect(ApolloSpecOutput.parse(stdout)).to include(success: true, phases_completed: 0, reason: 'disabled')
+    end
   end
 
   it 'rejects audit events without explicit private ownership and sanitized content' do

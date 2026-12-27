@@ -321,7 +321,9 @@ For the host integration check, run `ruby spec/fixtures/apollo_search_tools.rb`
 in a fresh process with LegionIO, its MCP adapter, and the candidate Apollo
 gem installed. The fixture exercises native runner discovery, all five subscription targets, extension settings and MCP input validation. It loads the canonical data models against an in-memory SQLite fixture and isolates the embedding and search calls.
 
-CI runs the full Ruby 3.4 and 4.0 suites, RuboCop and Bundler Audit with the published dependencies in the gemspec. Run the local checks from the gem root.
+Pull-request CI runs the full Ruby 3.4 and 4.0 suites, RuboCop and Bundler Audit against the exact LLM, shared LLM and MCP companion commits recorded in `.github/actions/setup-ruby/action.yml`. All three source checkouts must be present at those revisions before installing the bundle.
+
+Local development, main-branch CI and scheduled checks resolve the published gemspec dependencies. The packaged dependency requirements are unchanged. Run the local checks from the gem root.
 
 ```bash
 bundle install

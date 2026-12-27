@@ -3,7 +3,11 @@
 ## [0.4.60] - 2026-12-27
 
 ### Fixed
+- Disable DNS bootstrap during verification and isolate standalone GAS startup from operator settings.
 - Apply retrieval confidence boosts to the current stored value, preserving concurrent increments and the 1.0 cap without additional database requests.
+
+### Changed
+- Run pull-request tests and Bundler Audit against the complete tested LLM, shared LLM and MCP companion revisions. Keep local, main and scheduled bundles on published gems and reject incomplete PR companion sets.
 
 ## [0.4.57] - 2026-12-24
 
