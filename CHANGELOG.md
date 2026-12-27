@@ -6,10 +6,14 @@
 - Let an authorized local plan check a confirmed departure against current, public expertise. A sole match requests independent verification. No notice, tool or remote action is registered.
 
 ### Fixed
+- Disable DNS bootstrap during verification and isolate standalone GAS startup from operator settings.
 - Require `legion-transport >= 1.4.32` for `Message#publish!` and `Legion::Transport::PublishRejected` when dispatching queries, ingestion and writeback.
 - Count distinct expertise owners in one query for the existing departure report. An equivalent Unicode domain held by another agent prevents a sole-expert claim for a plan.
 - Keep retry counting and settlement with the host subscription. Use the host’s task-aware publisher when available and retain RPC reply fields on older hosts.
 - Refresh expertise in batches of agent and domain pairs. The default `expertise.aggregate_batch_size` is 250. Preserve newer ingestion, refresh existing activity timestamps and stop between batches during shutdown.
+
+### Changed
+- Run pull-request tests and Bundler Audit against the complete tested LLM, shared LLM and MCP companion revisions. Keep local, main and scheduled bundles on published gems and reject incomplete PR companion sets.
 
 ## [0.4.55] - 2026-12-21
 
