@@ -377,10 +377,7 @@ module Legion
             entries = search.fetch(:entries)
 
             entries = entries.select do |entry|
-              Legion::Data::Model::Apollo::Entry.where(id: entry[:id]).where(&current_entry)
-                                                .where(entry_visibility(requesting_principal_id: requesting_principal_id)).reinforce(
-                                                  boost: settings[:confidence][:retrieval_boost], updated_at: Time.now
-                                                ) == 1
+              knowledge_boost_entry_after_query(entry: entry, requesting_principal_id: requesting_principal_id, count_access: false) == 1
             end
             entries = knowledge_current_results(entries: entries, requesting_principal_id: requesting_principal_id)
 
@@ -567,9 +564,7 @@ module Legion
             raise Sequel::Error, 'apollo_data_not_available' unless data_connected? == true && database.equal?(data_connection) && database.equal?(model.db)
 
             database.transaction do
-              model.where(id: entry.id, content: entry[:content], content_hash: entry[:content_hash],
-                          access_scope: entry[:access_scope], identity_principal_id: entry[:identity_principal_id])
-                   .where(&current_entry).where(entry_visibility).reinforce(boost: settings[:confidence][:retrieval_boost], **updates) == 1
+              knowledge_boost_entry_after_query(entry: entry, count_access: false, updates: updates) == 1
             end
           end
 
@@ -689,11 +684,22 @@ module Legion
             )
           end
 
-          def knowledge_boost_entry_after_query(entry:, requesting_principal_id: nil, **)
-            Legion::Data::Model::Apollo::Entry.where(id: entry[:id]).where(&current_entry)
-                                              .where(entry_visibility(requesting_principal_id: requesting_principal_id)).reinforce(
-                                                boost: settings[:confidence][:retrieval_boost], count_access: true
-                                              )
+          def knowledge_boost_entry_after_query(entry:, requesting_principal_id: nil, count_access: true, updates: {}, **)
+            model = Legion::Data::Model::Apollo::Entry
+            boost = settings[:confidence][:retrieval_boost]
+            # No FROM: these columns are the UPDATE target's current values,
+            # never a second table snapshot. A NULL confidence stays NULL.
+            confidence = case model.db.database_type
+                         when :postgres then model.dataset.from.select { |column| column.least(column.confidence + boost, 1.0) }
+                         when :sqlite then model.dataset.from.select { |column| column.min(column.confidence + boost, 1.0) }
+                         else raise ArgumentError, 'unsupported Apollo adapter'
+                         end
+            confidence = confidence.where { |column| column.confidence !~ nil }
+            fields = updates.merge(confidence: confidence, updated_at: Time.now)
+            fields[:access_count] = model.dataset.unqualified_column_for(:access_count) + 1 if count_access
+            model.where(id: entry[:id], content: entry[:content], content_hash: entry[:content_hash],
+                        access_scope: entry[:access_scope], identity_principal_id: entry[:identity_principal_id])
+                 .where(&current_entry).where(entry_visibility(requesting_principal_id: requesting_principal_id)).update(fields)
           end
 
           def knowledge_schedule_contradiction_detection(entry_id:, **)

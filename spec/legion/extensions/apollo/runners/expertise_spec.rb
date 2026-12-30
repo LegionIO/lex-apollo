@@ -105,7 +105,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Expertise, :apollo_database 
       observe_sql { |sql| statements << sql if sql.include?('apollo_expertise') }
 
       expect(runner.aggregate).to include(success: true, agents: 2, domains: 4)
-      expect(statements.grep(/SELECT/i).size).to eq(3)
+      expect(statements.count { |sql| sql.match?(/\A(?:\([^)]*\)\s*)?SELECT\b/i) }).to eq(3)
       updates = statements.grep(/UPDATE/i)
       expect(updates.size).to eq(3)
       expect(updates.grep(/proficiency/i).size).to eq(1)

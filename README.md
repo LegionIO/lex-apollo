@@ -147,7 +147,7 @@ Previously promoted entries carrying reserved GAIA tags or private flags in stor
 
 ### Embedding Compatibility and Migration
 
-Use `legion-data >= 1.11.18` with migrations through 150 and `legion-llm >= 0.16.18`. Migrations 140 through 148 add SQLite vector storage and embedding metadata for active and archived entries. Migrations 149 and 150 replace global hash uniqueness with ownership-scoped uniqueness. PostgreSQL retains its existing `vector(1024)` columns and indexes. Route embeddings with the configured column dimension on that backend.
+Use `legion-data >= 1.11.13` with migrations through 150 and `legion-llm >= 0.16.18`. Migrations 140 through 148 add SQLite vector storage and embedding metadata for active and archived entries. Migrations 149 and 150 replace global hash uniqueness with ownership-scoped uniqueness. PostgreSQL retains its existing `vector(1024)` columns and indexes. Route embeddings with the configured column dimension on that backend.
 
 Every usable vector carries `embedding_provenance`: routed provider/model, authoritative revision (or exact instance when no revision is known), actual dimensions, document/query prefix pair, normalization, task, and stable `space_id`. Search uses query vectors; stored vectors must be document vectors. Only compatible profiles participate in similarity, corroboration, or contradiction checks, even when two unrelated models return the same dimension. Invalid, zero, or unknown-profile vectors cannot silently enter comparisons.
 
@@ -313,10 +313,12 @@ The extension registers `Legion::Extensions::Apollo.default_settings` with the s
 ### Service mode
 - PostgreSQL with pgvector (including `vector_norm`) or SQLite with JSON and window-function support
 - RabbitMQ
-- `legion-data >= 1.11.18`, with migrations through 150 applied
+- `legion-data >= 1.11.13`, with migrations through 150 applied
 - `legion-llm >= 0.16.18`, with an available routed embedding provider
 
 ## Development
+
+The test bundle uses the published `pg` driver only for regression coverage; it is not a runtime gem or an existing-database requirement. The full RSpec suite always checks PostgreSQL query shapes. When `initdb` and `pg_ctl` are installed, one example creates its own cluster under `tmp/`, connects through a private Unix socket with TCP disabled, verifies concurrent UUID-table writes and removes the cluster. It never connects to an existing PostgreSQL service. Without server tools, that live example reports the unavailable prerequisite explicitly; SQLite and dialect checks still run.
 
 The standalone test bundle uses `json_schemer` to validate the input schemas
 declared by all five search runners. It needs no LegionIO host or MCP server.
@@ -327,7 +329,7 @@ For the host integration check, run `ruby spec/fixtures/apollo_search_tools.rb`
 in a fresh process with LegionIO, its MCP adapter, and the candidate Apollo
 gem installed. The fixture exercises native runner discovery, all five subscription targets, extension settings and MCP input validation. It loads the canonical data models against an in-memory SQLite fixture and isolates the embedding and search calls.
 
-Every CI event and packaged installation resolves the published gemspec dependency contract. Local development uses the real sibling `../../legion-data` when that directory exists, under the same `>= 1.11.18` requirement; otherwise it resolves the published gem. There are no sibling PR checkouts, companion pins or event-specific dependency paths. Run the full checks from the gem root.
+Every CI event, packaged installation and local development bundle resolves the same published gemspec dependency contract. Step 01 needs no pending Data PR, sibling source override, commit pin or release-order prerequisite. There are no sibling PR checkouts, companion pins or event-specific dependency paths. Run the full checks from the gem root.
 
 ```bash
 bundle install

@@ -128,22 +128,44 @@ module Legion
 
             # Refresh activity as before, without resetting counts written by
             # newer ingestion or issuing a transaction for each group.
-            unless existing.empty?
-              updates = existing.values.map do |row|
-                fields = { id: row[:id] }
-                fields[:entry_count] = counts[row[:id]] if counts.key?(row[:id])
-                fields[:proficiency] = scores[row[:id]] if scores.key?(row[:id])
-                fields
-              end
-              model.update_batch(rows: updates, started: started, at: started)
-            end
-            unless additions.empty?
-              rows = additions.map do |agent_id, domain, count, score|
-                { agent_id: agent_id, domain: domain, entry_count: count, proficiency: score }
-              end
-              model.insert_missing(rows: rows, at: started)
-            end
+            expertise_update_existing(existing: existing, counts: counts, scores: scores, started: started) unless existing.empty?
+            expertise_insert_missing(rows: additions, started: started) unless additions.empty?
             true
+          end
+
+          def expertise_update_existing(existing:, counts:, scores:, started:, **)
+            model = Legion::Data::Model::Apollo::Expertise
+            fields = { last_active_at: started }
+            active = model.where(id: existing.values.map { |row| row[:id] })
+                          .where { |row| (row.last_active_at <= started) | (row.last_active_at =~ nil) }
+            unless counts.empty? && scores.empty?
+              values = (counts.keys | scores.keys).map { |id| [id, counts[id], scores[id]] }
+              # Cast only this bounded correlation, retaining the typed outer
+              # primary-key filter for both UUID and integer installations.
+              target_id = model.qualified_primary_key.cast(String)
+              lookup = model.dataset.from(:changes).where { |row| row.changes[:id].cast(String) =~ target_id }
+              unless counts.empty?
+                value = lookup.select(:entry_count).limit(1)
+                fields[:entry_count] = model.dataset.from.select { |row| row.coalesce(value, row.entry_count) }
+              end
+              unless scores.empty?
+                value = lookup.select(:proficiency).limit(1)
+                fields[:proficiency] = model.dataset.from.select { |row| row.coalesce(value, row.proficiency) }
+              end
+              active = active.with(:changes, model.db.values(values), args: %i[id entry_count proficiency])
+            end
+            active.update(fields)
+          end
+
+          def expertise_insert_missing(rows:, started:, **)
+            model = Legion::Data::Model::Apollo::Expertise
+            columns = %i[agent_id domain entry_count proficiency]
+            candidates = model.dataset.from(:candidates).with(:candidates, model.db.values(rows), args: columns)
+            present = model.where do |row|
+              (row.agent_id =~ row.candidates[:agent_id]) & (row.domain =~ row.candidates[:domain])
+            end.exists
+            missing = candidates.exclude(present).select(*columns, started)
+            model.dataset.insert(columns + [:last_active_at], missing)
           end
         end
       end

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.62] - 2026-12-30
+
+### Fixed
+- Resolve the normal published dependency contract using `legion-data >= 1.11.13`, without a sibling checkout or pending release.
+- Preserve atomic capped retrieval boosts with native named-model scalar updates, including NULL confidence, visibility and current-source guards.
+- Keep expertise writes bounded and conditional through native named-model CTE queries, retaining newer ingestion, shutdown and duplicate-row behavior.
+
 ## [0.4.61] - 2026-12-30
 
 ### Fixed
