@@ -1,6 +1,6 @@
 # lex-apollo
 
-Shared durable knowledge store for the GAIA cognitive mesh. Agents publish confirmed knowledge via RabbitMQ; a dedicated Apollo service persists to PostgreSQL+pgvector or SQLite. Supports semantic search, concept graph traversal, and expertise tracking.
+Shared durable knowledge store for applications, document ingestion and retrieval-augmented inference. Clients publish knowledge via RabbitMQ; a dedicated Apollo service persists to PostgreSQL+pgvector or SQLite. Supports semantic search, concept graph traversal, and expertise tracking.
 
 ## Overview
 
@@ -67,6 +67,8 @@ client.domains_at_risk(min_agents: 2)
 client.agent_profile(agent_id: 'my-agent-001')
 ```
 
+Expertise reports require current, confirmed, global, non-inference source evidence for each owner and exact stored domain. Equivalent Unicode spellings can be separate physical domains; these reads do not establish normalized-topic absence or sole ownership beyond the requested domain. Cached scores alone do not establish coverage. Historical scores remain stored. Applications decide how to react to thin coverage through their existing workflows; Apollo does not validate membership transitions or authorize reactions.
+
 ### Maintenance
 
 ```ruby
@@ -103,11 +105,13 @@ Automatic writeback checks research tool calls in `Legion::LLM::Inference::Respo
 
 ### Search tools
 
-Semantic searches and chronological browsing select current, unexpired entries
+Semantic searches, chronological browsing, traversal, export and expertise select latest, unexpired, unforgotten and non-archived entries
 before applying the requested limit. A local writer can pass `is_latest: false`
 to `handle_ingest` to stage a new candidate until its source revision is ready.
 The writer owns publication of that revision. Duplicate writes leave the
 existing entry's visibility unchanged. Historical entries remain stored.
+Results retain the actual `source_agent`, `knowledge_domain`, `source_provider`, `source_channel`, native `content_hash` and submitted `source_context`. Revision and ancestry fields stay in the context supplied by the issuer; Apollo does not infer them from tags, timestamps, providers or text. A duplicate retains the original stored context. Retrieval reinforcement does not create another source or independent observation.
+
 Local callers of `retrieve_relevant` can pass `entry_ids` to search a subset of
 the entries already visible to them. An empty list matches nothing.
 
@@ -143,7 +147,7 @@ Previously promoted entries carrying reserved GAIA tags or private flags in stor
 
 ### Embedding Compatibility and Migration
 
-Use `legion-data >= 1.11.8` with migrations through 150 and `legion-llm >= 0.16.18`. Migrations 140 through 148 add SQLite vector storage and embedding metadata for active and archived entries. Migrations 149 and 150 replace global hash uniqueness with ownership-scoped uniqueness. PostgreSQL retains its existing `vector(1024)` columns and indexes. Route embeddings with the configured column dimension on that backend.
+Use `legion-data >= 1.11.18` with migrations through 150 and `legion-llm >= 0.16.18`. Migrations 140 through 148 add SQLite vector storage and embedding metadata for active and archived entries. Migrations 149 and 150 replace global hash uniqueness with ownership-scoped uniqueness. PostgreSQL retains its existing `vector(1024)` columns and indexes. Route embeddings with the configured column dimension on that backend.
 
 Every usable vector carries `embedding_provenance`: routed provider/model, authoritative revision (or exact instance when no revision is known), actual dimensions, document/query prefix pair, normalization, task, and stable `space_id`. Search uses query vectors; stored vectors must be document vectors. Only compatible profiles participate in similarity, corroboration, or contradiction checks, even when two unrelated models return the same dimension. Invalid, zero, or unknown-profile vectors cannot silently enter comparisons.
 
@@ -221,10 +225,9 @@ Relation deduplication is batch-local; repeated audit events are not an exactly-
 
 GAS reports operational failures through the framework's `handle_exception` hook. The caller receives `audit_processing_failed` on phase failure. The original exception can contain parser or driver details, so restrict access to log destinations. Apollo does not add the audit contents to the diagnostic context.
 
-### Private reference evidence
+### Reference evidence
 
-The host approves references and checks the active agent, owner and project.
-Apollo ranks the matching passages in memory. A host using `legion-apollo`
+The caller supplies references and its scoped matching operation. Apollo ranks the matching passages in memory. A host using `legion-apollo`
 and `lex-knowledge` can pass its scoped matcher directly.
 
 ```ruby
@@ -243,7 +246,7 @@ approved matches. Each match supplies `id`, `document_id`, `matched_cues`,
 references and returns up to three passages. It returns an empty array
 without a matcher, valid budget or matching passage. There is no fallback
 to a shared service. Scores weight cues by rarity among matching documents.
-Keep the returned `gaia_private: true` passages local for owner review.
+Ranking adds only `score`; it preserves the matcher's existing IDs, coordinates, revisions and other source fields. Scope and use remain with the caller.
 
 ### Apollo settings
 
@@ -274,6 +277,7 @@ extension. A partial section changes only the specified keys.
 | `gas.min_synthesis_facts` | 2 | Set the minimum facts required for a synthesis. Values below two are invalid. |
 | `entity_watchdog.history_batches`, `entity_watchdog.min_history_entries` | 4, 100 | Retain successful log fingerprints up to the larger of `log_limit × history_batches` and `min_history_entries`. Set both to zero to disable retention. |
 | `maintenance.reembed_limit` | 100 | Select the default re-embedding batch size. The existing request range is 1 through 1000. |
+| `expertise.aggregate_batch_size` | 250 | Read and refresh this many agent and domain pairs per batch. Use a positive integer. Shutdown pauses between batches. The next run recomputes all groups. |
 | `expertise.critical_domain_threshold` | 3 | Raise departure severity to critical above this many sole-expert domains. |
 
 Reference counts, envelope depth, derived tag count and corroboration scan
@@ -281,9 +285,11 @@ limits accept positive integers up to the defaults shown. Invalid settings
 for these budgets raise `ArgumentError` before the operation. Lowering a gate
 never authorizes a private insight or permits a shared lookup of local passages.
 
-### GAIA Tick Integration
+### Existing optional adapters
 
-Apollo is wired into the GAIA tick cycle at the `knowledge_retrieval` phase (phase 4), which fires after `memory_retrieval` and before `working_memory_integration`. It activates only when local memory lacks high-confidence matches for the current tick context.
+The published `GaiaIntegration` and `redistribute_knowledge` interfaces remain compatible for existing consumers. Their later retirement requires identifying and migrating supported callers to their actual GAIA or Memory owner. They are optional: ordinary ingest, query, traversal, export and RAG require neither GAIA nor cognitive Memory.
+
+GAS uses `Legion::LLM::Helper#llm_structured` through the normal shared inference pipeline, without synthetic GAIA caller identity. Apollo logs operation and input size as `action=llm_call source=lex-apollo`; embedding and contradiction markers use debug, while entity extraction and GAS use info.
 
 ## Confidence Model
 
@@ -307,7 +313,7 @@ The extension registers `Legion::Extensions::Apollo.default_settings` with the s
 ### Service mode
 - PostgreSQL with pgvector (including `vector_norm`) or SQLite with JSON and window-function support
 - RabbitMQ
-- `legion-data >= 1.11.8`, with migrations through 150 applied
+- `legion-data >= 1.11.18`, with migrations through 150 applied
 - `legion-llm >= 0.16.18`, with an available routed embedding provider
 
 ## Development
@@ -321,15 +327,13 @@ For the host integration check, run `ruby spec/fixtures/apollo_search_tools.rb`
 in a fresh process with LegionIO, its MCP adapter, and the candidate Apollo
 gem installed. The fixture exercises native runner discovery, all five subscription targets, extension settings and MCP input validation. It loads the canonical data models against an in-memory SQLite fixture and isolates the embedding and search calls.
 
-Pull-request CI runs the full Ruby 3.4 and 4.0 suites, RuboCop and Bundler Audit against the exact LLM, shared LLM and MCP companion commits recorded in `.github/actions/setup-ruby/action.yml`. All three source checkouts must be present at those revisions before installing the bundle.
-
-Local development, main-branch CI and scheduled checks resolve the published gemspec dependencies. The packaged dependency requirements are unchanged. Run the local checks from the gem root.
+Every CI event and packaged installation resolves the published gemspec dependency contract. Local development uses the real sibling `../../legion-data` when that directory exists, under the same `>= 1.11.18` requirement; otherwise it resolves the published gem. There are no sibling PR checkouts, companion pins or event-specific dependency paths. Run the full checks from the gem root.
 
 ```bash
 bundle install
 mkdir -p tmp
 bundle exec rspec --format json --out tmp/rspec_results.json --format progress --out tmp/rspec_progress.txt > tmp/rspec_process.log 2>&1
-bundle exec rubocop
+bundle exec rubocop -A
 ```
 
 ## License

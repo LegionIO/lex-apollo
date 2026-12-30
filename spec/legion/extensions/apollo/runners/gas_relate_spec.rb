@@ -31,7 +31,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Gas, 'relation classificatio
     before { allow(Legion::LLM).to receive(:started?).and_return(true) }
 
     it 'uses a supported high-confidence classification' do
-      allow(Legion::LLM::Inference::GaiaCaller).to receive(:structured)
+      allow(Legion::LLM).to receive(:structured)
         .and_return(data: { relations: [{ relation_type: 'depends_on', confidence: 0.85 }] })
 
       result = described_class.send(:gas_phase_relate, facts: facts)
@@ -43,7 +43,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Gas, 'relation classificatio
     end
 
     it 'does not turn a weak contradiction classification into a contradiction edge' do
-      allow(Legion::LLM::Inference::GaiaCaller).to receive(:structured)
+      allow(Legion::LLM).to receive(:structured)
         .and_return(data: { relations: [{ relation_type: 'contradicts', confidence: 0.3 }] })
 
       result = described_class.send(:gas_phase_relate, facts: facts)

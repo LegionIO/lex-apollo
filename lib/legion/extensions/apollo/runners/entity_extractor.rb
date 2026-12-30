@@ -29,7 +29,7 @@ module Legion
             log.debug("Apollo EntityExtractor.extract_entities text_length=#{text.to_s.length} types=#{types.join(',')} min_confidence=#{min_confidence}")
 
             prompt = entity_extractor_prompt(text: text, entity_types: types)
-            log.unknown "action=gaia_llm_call source=lex-apollo operation=extract_entities api=structured input_bytes=#{prompt.bytesize}"
+            log.info "action=llm_call source=lex-apollo operation=extract_entities api=structured input_bytes=#{prompt.bytesize}"
             result = Legion::LLM.structured(
               messages: [{ role: 'user', content: prompt }],
               schema:   entity_extractor_schema,

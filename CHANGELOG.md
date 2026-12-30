@@ -1,10 +1,37 @@
 # Changelog
 
+## [0.4.61] - 2026-12-30
+
+### Fixed
+- Reconcile expertise batching, shutdown deferral, host-owned retries and current-source retrieval in one release.
+- Keep staged, expired, forgotten and archived evidence out of retrieval, traversal, export and expertise coverage.
+- Preserve ordinary source context in results and reinforce only still-current rows atomically.
+- Use native structured LLM calls for GAS and identify Apollo model-call telemetry without GAIA attribution.
+
+### Changed
+- Require `legion-data >= 1.11.18` for named atomic reinforcement and batched expertise writes. CI and packaged installations resolve published gems; local development may use the real guarded sibling under the same contract.
+- Retire the unshipped Mesh departure-policy API; preserve published adapter and redistribution compatibility.
+
 ## [0.4.60] - 2026-12-27
 
 ### Fixed
 - Disable DNS bootstrap during verification and isolate standalone GAS startup from operator settings.
 - Apply retrieval confidence boosts to the current stored value, preserving concurrent increments and the 1.0 cap without additional database requests.
+
+### Changed
+- Run pull-request tests and Bundler Audit against the complete tested LLM, shared LLM and MCP companion revisions. Keep local, main and scheduled bundles on published gems and reject incomplete PR companion sets.
+
+## [0.4.59] - 2026-12-27
+
+### Added
+- Let an authorized local plan check a confirmed departure against current, public expertise. A sole match requests independent verification. No notice, tool or remote action is registered.
+
+### Fixed
+- Disable DNS bootstrap during verification and isolate standalone GAS startup from operator settings.
+- Require `legion-transport >= 1.4.32` for `Message#publish!` and `Legion::Transport::PublishRejected` when dispatching queries, ingestion and writeback.
+- Count distinct expertise owners in one query for the existing departure report. An equivalent Unicode domain held by another agent prevents a sole-expert claim for a plan.
+- Keep retry counting and settlement with the host subscription. Use the host’s task-aware publisher when available and retain RPC reply fields on older hosts.
+- Refresh expertise in batches of agent and domain pairs. The default `expertise.aggregate_batch_size` is 250. Preserve newer ingestion, refresh existing activity timestamps and stop between batches during shutdown.
 
 ### Changed
 - Run pull-request tests and Bundler Audit against the complete tested LLM, shared LLM and MCP companion revisions. Keep local, main and scheduled bundles on published gems and reject incomplete PR companion sets.

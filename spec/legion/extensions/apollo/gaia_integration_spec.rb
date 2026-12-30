@@ -40,10 +40,18 @@ RSpec.describe Legion::Extensions::Apollo::GaiaIntegration do
     it 'uses the configured critical threshold only for domains with no remaining expert', :apollo_database do
       %w[storage compute networking].each { |domain| Legion::Data::Model::Apollo::Expertise.create(domain: domain, agent_id: 'retiring') }
       Legion::Data::Model::Apollo::Expertise.create(domain: 'storage', agent_id: 'remaining')
+      Legion::Data::Model::Apollo::Expertise.each do |row|
+        Legion::Data::Model::Apollo::Entry.create(status: 'confirmed', source_agent: row.agent_id, knowledge_domain: row.domain)
+      end
       expect(described_class.handle_mesh_departure(agent_id: 'retiring')).to include(severity: :warning)
       allow(Legion::Extensions::Apollo).to receive(:settings).and_return(expertise: { critical_domain_threshold: 1 })
       expect(described_class.handle_mesh_departure(agent_id: 'retiring'))
         .to include(severity: :critical, domains_at_risk: contain_exactly('compute', 'networking'))
+    end
+
+    it 'preserves the unavailable outcome when Entry is not registered', :apollo_database do
+      hide_const('Legion::Data::Model::Apollo::Entry')
+      expect(described_class.handle_mesh_departure(agent_id: 'test')).to be_nil
     end
 
     it 'returns nil when canonical expertise model is unavailable' do

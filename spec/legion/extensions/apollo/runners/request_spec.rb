@@ -167,7 +167,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Request do
         line = stdout.lines.find { |output| output.start_with?('APOLLO_RESULT=') }
         raise "Request process failed: #{stderr}\n#{stdout}" unless status.success? && line
 
-        state = Legion::JSON.load(line.delete_prefix('APOLLO_RESULT='))
+        state = ApolloSpecOutput.parse(stdout)
         expect(state[:results]).to all(include(success: true, dispatched: 'transport'))
         query_metadata = {
           status: ['candidate'], domain: 'security', agent_id: 'reader', requesting_principal_id: 41,

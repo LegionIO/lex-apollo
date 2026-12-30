@@ -95,7 +95,10 @@ module Legion
           # Apply before ranking or limiting. Historical rows remain available
           # to the writer for content deduplication and revision history.
           def current_entry(**)
-            Sequel.&({ is_latest: true }, Sequel.|({ expires_at: nil }, Sequel[:expires_at] > ::Time.now))
+            proc do
+              (is_latest =~ true) & (forget_reason =~ nil) & (status !~ 'archived') &
+                ((expires_at =~ nil) | (expires_at > Sequel::CURRENT_TIMESTAMP))
+            end
           end
 
           # Previous clients could promote local records as global. Filter each

@@ -81,6 +81,69 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Knowledge do
     end
   end
 
+  describe 'current source continuity', :apollo_database do
+    include_context 'persisted knowledge'
+
+    it 'preserves the actual source context across query, retrieval, traversal and export' do
+      context = { revision: 'r2', source_entry_ids: [123] }
+      entry = persisted_entry(source_agent: 'publisher', source_provider: 'library', source_channel: 'manual',
+                              source_context: Legion::JSON.dump(context))
+      results = [runner.handle_query(query: 'Ruby'), runner.retrieve_relevant(query: 'Ruby'),
+                 runner.handle_traverse(entry_id: entry.id), runner.prepare_mesh_export(target_domain: 'general')]
+      expect(results).to all(include(success: true, entries: [include(id: entry.id, source_agent: 'publisher',
+                                                                      source_context: context, source_provider: 'library', source_channel: 'manual')]))
+    end
+
+    it 'supplies the actual ordinary Legion LLM RAG enrichment from the same current source' do
+      require 'legion/llm/inference/steps/rag_context'
+      entry = persisted_entry(source_context: Legion::JSON.dump({ revision: 'r2' }))
+      persisted_entry(content: 'Obsolete document', is_latest: false)
+      consumer = Object.new.extend(Legion::LLM::Inference::Steps::RagContext)
+      consumer.instance_variable_set(:@enrichments, {})
+      result = consumer.send(:apollo_retrieve_general, query: 'Ruby', limit: 5, confidence: 0.3)
+      consumer.send(:record_rag_enrichment, result, :full)
+      enrichment = consumer.instance_variable_get(:@enrichments).fetch('rag:context_retrieval')
+      expect(enrichment[:data][:entries]).to contain_exactly(include(id: entry.id, source_context: { revision: 'r2' }))
+    end
+
+    it 'drops a row withdrawn after semantic selection without boosting or logging it' do
+      entry = persisted_entry(confidence: 0.5)
+      allow(Legion::Extensions::Apollo::Runners::Search).to receive(:semantic_search).and_wrap_original do |search, **options|
+        result = search.call(**options)
+        entry.update(is_latest: false)
+        result
+      end
+      expect(runner.handle_query(query: 'Ruby')).to include(success: true, entries: [], count: 0)
+      expect(entry.refresh).to have_attributes(confidence: 0.5, access_count: 0)
+      expect(Legion::Data::Model::Apollo::AccessLog.count).to eq(0)
+    end
+
+    it 'rejects a duplicate withdrawn during embedding refresh' do
+      entry = persisted_entry(confidence: 0.5, embedding: nil)
+      allow(Legion::Extensions::Apollo::Runners::Embedding).to receive(:generate).and_wrap_original do |generate, **options|
+        result = generate.call(**options)
+        entry.update(forget_reason: 'withdrawn')
+        result
+      end
+      expect(runner.handle_ingest(content: entry.content, content_hash: entry.content_hash))
+        .to include(success: false, error: 'source_unavailable')
+      expect(entry.refresh.confidence).to eq(0.5)
+    end
+
+    it 'combines duplicate and retrieval boosts without adding another source' do
+      entry = persisted_entry(confidence: 0.5)
+      allow(Legion::Extensions::Apollo::Runners::Search).to receive(:semantic_search).and_wrap_original do |search, **options|
+        result = search.call(**options)
+        expect(runner.handle_ingest(content: entry.content, content_hash: entry.content_hash)).to include(success: true, deduped: true)
+        result
+      end
+      expect(runner.handle_query(query: 'Ruby')).to include(success: true, count: 1)
+      expect(entry.refresh.confidence).to be_within(0.000001).of(0.54)
+      expect(entry_model.count).to eq(1)
+      expect(Legion::Data::Model::Apollo::Expertise.count).to eq(0)
+    end
+  end
+
   describe 'GAIA state boundaries', :apollo_database do
     include_context 'persisted knowledge'
 

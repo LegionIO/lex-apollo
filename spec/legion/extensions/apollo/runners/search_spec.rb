@@ -41,6 +41,8 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Search, :apollo_database do
 
   it 'excludes superseded and expired rows before taking the nearest match' do
     insert_entry(is_latest: false)
+    insert_entry(forget_reason: 'withdrawn')
+    insert_entry(status: 'archived')
     insert_entry(expires_at: Time.now - 60)
     current = insert_entry(vector: [0.8, 0.6], expires_at: Time.now + 60)
 

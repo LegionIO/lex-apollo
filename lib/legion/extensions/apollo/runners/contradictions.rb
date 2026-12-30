@@ -107,7 +107,7 @@ module Legion
             max_chars = settings[:contradiction][:max_content_chars]
 
             prompt = "A: #{content_a.to_s[0, max_chars]}\n\nB: #{content_b.to_s[0, max_chars]}"
-            log.unknown "action=gaia_llm_call source=lex-apollo operation=contradictions_llm_conflict api=structured input_bytes=#{prompt.bytesize}"
+            log.debug "action=llm_call source=lex-apollo operation=contradictions_llm_conflict api=structured input_bytes=#{prompt.bytesize}"
             result = Legion::LLM.structured(
               messages: [
                 { role: 'system', content: 'Do these two statements contradict each other? Return JSON.' },

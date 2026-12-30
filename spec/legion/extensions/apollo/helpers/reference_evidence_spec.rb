@@ -68,7 +68,7 @@ RSpec.describe Legion::Extensions::Apollo::Helpers::ReferenceEvidence do
       rows = lookup(limit: 30)
       expect(rows.size).to eq(2)
       expect(lookup).to eq(rows)
-      expect(rows.last).to include(excerpt: 'backups', gaia_private: true)
+      expect(rows.last).to include(excerpt: 'backups')
       expect(rows.last[:score]).to be_between(0.5, baseline[1][:score]).exclusive
       expect(lookup(limit: 1)).to eq(rows.first(1))
     end
@@ -89,11 +89,10 @@ RSpec.describe Legion::Extensions::Apollo::Helpers::ReferenceEvidence do
     end
   end
 
-  it 'keeps findings ineligible for insight publication and never retrieves from the service' do
+  it 'ranks without adding a publication decision or retrieving from the service' do
     expect(Legion::Extensions::Apollo::Runners::Knowledge).not_to receive(:retrieve_relevant)
     lookup.each do |row|
-      expect(row[:gaia_private]).to be(true)
-      expect(Legion::Extensions::Apollo::GaiaIntegration.publishable?(insight: row.merge(confidence: 0.99, novelty: 0.99))).to be(false)
+      expect(row).not_to have_key(:gaia_private)
     end
   end
 

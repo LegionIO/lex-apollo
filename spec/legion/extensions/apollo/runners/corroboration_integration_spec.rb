@@ -64,13 +64,14 @@ RSpec.describe 'Apollo corroboration persistence' do
 
   it 'rejects other domains, inactive states, other content types, and dependent sources' do
     state = corroboration_state(entries: [
-                                  candidate,
+                                  candidate.merge(source_context: Legion::JSON.dump({ source_entry_ids: [99] })),
                                   confirmed.merge(knowledge_domain: 'general'),
                                   confirmed.merge(id: 3, status: 'archived'),
                                   confirmed.merge(id: 4, status: 'disputed'),
                                   confirmed.merge(id: 5, content_type: 'concept'),
                                   confirmed.merge(id: 6, source_provider: 'openai'),
-                                  confirmed.merge(id: 7, source_channel: 'source-a')
+                                  confirmed.merge(id: 7, source_channel: 'source-a'),
+                                  confirmed.merge(id: 8, source_context: Legion::JSON.dump({ source_entry_ids: [99] }))
                                 ])
 
     expect(state[:result]).to include(success: true, promoted: 0)

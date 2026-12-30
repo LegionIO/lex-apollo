@@ -1,5 +1,5 @@
 name: Set up Apollo Ruby dependencies
-description: Install published gems or the complete tested companion set for pull requests.
+description: Install the published gemspec dependency contract for every CI event.
 inputs:
   ruby-version:
     description: Ruby version to install
@@ -7,14 +7,6 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Check out tested PR companions
-      if: github.event_name == 'pull_request'
-      uses: LegionIO/.github/actions/companion-gems@ef14bb68db4bc530509f5c31b1de364a5575a16b
-      with:
-        repositories: >-
-          {"legion-llm":{"repository":"LegionIO/legion-llm","ref":"54e8018fe9d5f5bb5fc66e7f4c5e9a7b77d4d419"},
-           "lex-llm":{"repository":"LegionIO/lex-llm","ref":"0dfba89882cb41f845fbb64404923f7cfa533eba"},
-           "legion-mcp":{"repository":"LegionIO/legion-mcp","ref":"92f4017b26706b16f0bc8e3523d62b863231b5e6"}}
     - name: Set up Ruby and install the bundle
       uses: ruby/setup-ruby@v1
       with:

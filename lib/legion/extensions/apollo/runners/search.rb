@@ -23,7 +23,7 @@ module Legion
           extend self
 
           RESULT_COLUMNS = %i[id content content_type confidence tags source_agent access_count created_at knowledge_domain
-                              access_scope identity_principal_id].freeze
+                              access_scope identity_principal_id source_provider source_channel source_context content_hash].freeze
 
           # Internal vector comparisons can include service-only ownership fields.
           # The public search inputs and response formatting belong to Knowledge.
@@ -48,7 +48,7 @@ module Legion
 
             matches = Legion::Data::Model::Apollo::Entry.select(*RESULT_COLUMNS, :embedding)
                                                         .where(embedding_space_id: provenance[:space_id], embedding_dimensions: provenance[:dimensions])
-                                                        .exclude(embedding: nil).where(search_filters(**filters))
+                                                        .exclude(embedding: nil).where(&current_entry).where(search_filters(**filters))
             entries = case Legion::Data::Model::Apollo::Entry.db.database_type
                       when :postgres
                         search_postgres_top_matches(matches: matches, embedding: embedding, provenance: provenance, limit: limit)
@@ -66,7 +66,6 @@ module Legion
                              tag_match: settings[:query][:tag_match], **filters)
             conditions = [
               entry_visibility(requesting_principal_id: filters[:requesting_principal_id]),
-              current_entry,
               Sequel[:confidence] >= min_confidence
             ]
             conditions << { status: Array(statuses).map(&:to_s) } unless Array(statuses).empty?
