@@ -3,7 +3,7 @@
 module Legion
   module Extensions
     module Apollo
-      VERSION = '0.4.55'
+      VERSION = '0.4.62'
     end
   end
 end

@@ -3,6 +3,7 @@
 require 'spec_helper'
 require 'open3'
 require 'rbconfig'
+require 'tmpdir'
 require 'legion/extensions/apollo/runners/gas'
 
 RSpec.describe Legion::Extensions::Apollo::Runners::Gas, :apollo_database do
@@ -46,9 +47,12 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Gas, :apollo_database do
       result = Legion::Extensions::Apollo::Runners::Gas.process(**Legion::JSON.load($stdin.read))
       puts "APOLLO_RESULT=#{Legion::JSON.dump(result)}"
     RUBY
-    stdout, stderr, status = Open3.capture3(RbConfig.ruby, '-Ilib', '-e', script, stdin_data: Legion::JSON.dump(audit_event))
-    expect(status).to be_success, stderr
-    expect(ApolloSpecOutput.parse(stdout)).to include(success: true, phases_completed: 0, reason: 'disabled')
+    Dir.mktmpdir('apollo-gas-settings') do |directory|
+      environment = { 'LEGION_SETTINGS_DIRS' => directory, 'LEGION_DNS_BOOTSTRAP' => 'false' }
+      stdout, stderr, status = Open3.capture3(environment, RbConfig.ruby, '-Ilib', '-e', script, stdin_data: Legion::JSON.dump(audit_event))
+      expect(status).to be_success, stderr
+      expect(ApolloSpecOutput.parse(stdout)).to include(success: true, phases_completed: 0, reason: 'disabled')
+    end
   end
 
   it 'rejects audit events without explicit private ownership and sanitized content' do
@@ -75,6 +79,20 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Gas, :apollo_database do
     expect(described_class.process(**audit_event)).to include(success: true, phases_completed: 0, reason: 'llm_unavailable')
   end
 
+  it 'uses the native structured helper for each stage without synthetic GAIA caller identity' do
+    calls = []
+    allow(Legion::LLM).to receive(:structured) do |messages:, schema:, **options|
+      calls << options.merge(messages: messages, schema: schema)
+      { data: { schema[:properties].keys.first => [] } }
+    end
+    described_class.send(:gas_llm_comprehend, [{ content: 'question' }], 'answer')
+    described_class.send(:gas_llm_classify_relation, { content: 'first' }, { id: 1, content: 'second' })
+    described_class.send(:gas_llm_synthesize, [])
+    expect(calls.map { |call| call[:phase] }).to eq(%w[gas_comprehend gas_relate gas_synthesize])
+    expect(calls).to all(include(caller: { extension: 'lex-apollo' },
+                                 messages: [include(role: :user, content: a_kind_of(String))], schema: include(type: :object)))
+  end
+
   it 'avoids invoking inference when the audit store is disconnected' do
     allow(Legion::LLM).to receive(:started?).and_return(true)
     expect(described_class).not_to receive(:gas_phase_comprehend)
@@ -91,7 +109,7 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Gas, :apollo_database do
       .and_return(success: true, entries: [], count: 0)
     allow(Legion::Extensions::Apollo::Runners::Knowledge).to receive(:handle_ingest)
       .and_return(success: true, entry_id: 7)
-    expect(Legion::LLM::Inference::GaiaCaller).not_to receive(:structured)
+    expect(Legion::LLM).not_to receive(:structured)
 
     result = described_class.process(**audit_event)
 

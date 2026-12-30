@@ -12,7 +12,7 @@ Sequel::Model.db = database
 database.create_table(:apollo_entries) do
   primary_key :id
   %i[content content_type content_hash status source_agent source_provider source_channel source_context tags knowledge_domain
-     submitted_by submitted_from identity_canonical_name embedding embedding_space_id embedding_provenance].each do |field|
+     submitted_by submitted_from identity_canonical_name embedding embedding_space_id embedding_provenance forget_reason].each do |field|
     String field
   end
   String :access_scope, default: 'global'
@@ -21,6 +21,9 @@ database.create_table(:apollo_entries) do
   Integer :identity_id
   Integer :embedding_dimensions
   Integer :access_count, default: 0
+  TrueClass :is_inference, null: false, default: false
+  TrueClass :is_latest, null: false, default: true
+  DateTime :expires_at
   DateTime :created_at, default: Sequel::CURRENT_TIMESTAMP
   DateTime :updated_at
   DateTime :confirmed_at

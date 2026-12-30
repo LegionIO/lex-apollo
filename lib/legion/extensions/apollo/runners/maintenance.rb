@@ -156,7 +156,7 @@ module Legion
               raise ArgumentError, 'invalid corroboration evidence_limit'
             end
 
-            visible = Legion::Data::Model::Apollo::Entry.where(entry_visibility)
+            visible = Legion::Data::Model::Apollo::Entry.where(&current_entry).where(entry_visibility)
             candidates = visible.where(status: 'candidate').exclude(embedding: nil).exclude(embedding_space_id: nil)
                                 .order(:id).limit(candidate_limit).all
             confirmed_ids = visible.where(status: 'confirmed').select(:id)
@@ -168,8 +168,7 @@ module Legion
                       maintenance_bootstrap_match_for(candidate: candidate, candidates: candidates, candidate_index: index, limit: evidence_limit)
               next unless match
 
-              maintenance_confirm_candidate(candidate: candidate, match: match)
-              promoted += 1
+              promoted += 1 if maintenance_confirm_candidate(candidate: candidate, match: match)
             end
 
             { success: true, promoted: promoted, scanned: candidates.size }
@@ -227,6 +226,9 @@ module Legion
             }
             updates[:source_context] = maintenance_bootstrap_confirmation_context(entry: candidate) if bootstrap
             Legion::Data::Model::Apollo::Entry.db.transaction do
+              current = Legion::Data::Model::Apollo::Entry.where(id: [candidate.id, match.id]).where(&current_entry).where(entry_visibility)
+              next false unless current.select_map(:id).size == 2
+
               candidate.update(updates)
               Legion::Data::Model::Apollo::Relation.create(
                 from_entry_id: candidate.id,
@@ -235,6 +237,7 @@ module Legion
                 source_agent:  'system:corroboration',
                 weight:        settings[:corroboration][:relation_weight]
               )
+              true
             end
           end
 
@@ -280,7 +283,9 @@ module Legion
                        .exclude(embedding: nil)
             evidence = evidence.where(entry_access_scope(requesting_principal_id: candidate.identity_principal_id)) unless scope == 'global'
 
-            evidence.order(:id).limit(limit).find { |entry| maintenance_corroborates?(candidate: candidate, entry: entry) }
+            evidence.where(&current_entry).where(entry_visibility).order(:id).limit(limit).find do |entry|
+              maintenance_corroborates?(candidate: candidate, entry: entry)
+            end
           end
 
           def maintenance_bootstrap_match_for(candidate:, candidates:, candidate_index:, limit:)
@@ -293,6 +298,7 @@ module Legion
           def maintenance_corroborates?(candidate:, entry:, **)
             return false if candidate.id == entry.id
             return false if maintenance_bootstrap_confirmation?(entry: entry)
+            return false if maintenance_source_ids(entry: candidate).intersect?(maintenance_source_ids(entry: entry))
 
             both_known = maintenance_known_provider?(candidate.source_provider) && maintenance_known_provider?(entry.source_provider)
             return false if both_known && candidate.source_provider == entry.source_provider
@@ -323,6 +329,12 @@ module Legion
             context = entry[:source_context]
             context = Legion::JSON.load(context) if context.is_a?(String)
             context.is_a?(Hash) && context.transform_keys(&:to_sym)[:corroboration_mode] == 'bootstrap'
+          end
+
+          def maintenance_source_ids(entry:, **)
+            context = entry[:source_context]
+            context = Legion::JSON.load(context) if context.is_a?(String)
+            [entry.id, *Array(context.is_a?(Hash) ? context.transform_keys(&:to_sym)[:source_entry_ids] : nil)].compact
           end
 
           def maintenance_known_provider?(provider)

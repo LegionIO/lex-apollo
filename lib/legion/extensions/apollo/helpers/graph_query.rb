@@ -12,8 +12,8 @@ module Legion
           private
 
           def graph_traverse(entry_id:, depth:, spread_factor:, min_activation:, relation_types: nil, requesting_principal_id: nil, **)
-            columns = %i[id content content_type confidence tags source_agent]
-            visible = Legion::Data::Model::Apollo::Entry.select(*columns).exclude(status: 'archived')
+            columns = %i[id content content_type confidence tags source_agent knowledge_domain source_provider source_channel source_context content_hash]
+            visible = Legion::Data::Model::Apollo::Entry.select(*columns).where(&current_entry)
                                                         .where(entry_visibility(requesting_principal_id: requesting_principal_id))
             edges = Legion::Data::Model::Apollo::Relation.select(:from_entry_id, :to_entry_id, :weight)
             edges = edges.where(relation_type: relation_types) if relation_types&.any?

@@ -23,7 +23,7 @@ module Legion
           extend self
 
           RESULT_COLUMNS = %i[id content content_type confidence tags source_agent access_count created_at knowledge_domain
-                              access_scope identity_principal_id].freeze
+                              access_scope identity_principal_id source_provider source_channel source_context content_hash].freeze
 
           # Internal vector comparisons can include service-only ownership fields.
           # The public search inputs and response formatting belong to Knowledge.
@@ -48,7 +48,7 @@ module Legion
 
             matches = Legion::Data::Model::Apollo::Entry.select(*RESULT_COLUMNS, :embedding)
                                                         .where(embedding_space_id: provenance[:space_id], embedding_dimensions: provenance[:dimensions])
-                                                        .exclude(embedding: nil).where(search_filters(**filters))
+                                                        .exclude(embedding: nil).where(&current_entry).where(search_filters(**filters))
             entries = case Legion::Data::Model::Apollo::Entry.db.database_type
                       when :postgres
                         search_postgres_top_matches(matches: matches, embedding: embedding, provenance: provenance, limit: limit)
@@ -69,6 +69,14 @@ module Legion
               Sequel[:confidence] >= min_confidence
             ]
             conditions << { status: Array(statuses).map(&:to_s) } unless Array(statuses).empty?
+            if filters.key?(:entry_ids)
+              ids = filters[:entry_ids]
+              unless ids.is_a?(Array) && ids.all? { |id| id.is_a?(Integer) || id.is_a?(String) }
+                raise ArgumentError, 'Apollo entry IDs must be an array of integers or strings'
+              end
+
+              conditions << { id: ids }
+            end
             conditions << { knowledge_domain: filters[:domain] } if filters[:domain]
             conditions << storage_tag_filter(tags: filters[:tags], tag_match: tag_match) unless Array(filters[:tags]).empty?
             conditions << Sequel.|({ source_agent: nil }, Sequel.~(source_agent: filters[:exclude_source_agents])) if filters[:exclude_source_agents]&.any?

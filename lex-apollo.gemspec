@@ -9,7 +9,7 @@ Gem::Specification.new do |spec|
   spec.version       = Legion::Extensions::Apollo::VERSION
   spec.authors       = ['Esity']
   spec.email         = ['matthewdiverson@gmail.com']
-  spec.summary       = 'Shared knowledge store for GAIA cognitive mesh'
+  spec.summary       = 'Shared knowledge store for applications and retrieval-augmented inference'
   spec.description   = 'Durable shared knowledge with vector search, concept graph, and expertise tracking'
   spec.homepage      = 'https://github.com/LegionIO/lex-apollo'
   spec.license       = 'MIT'
@@ -24,12 +24,12 @@ Gem::Specification.new do |spec|
 
   spec.add_dependency 'legion-cache', '>= 1.3.11'
   spec.add_dependency 'legion-crypt', '>= 1.4.9'
-  spec.add_dependency 'legion-data', '>= 1.11.8'
+  spec.add_dependency 'legion-data', '>= 1.11.13'
   spec.add_dependency 'legion-json', '>= 1.2.1'
   spec.add_dependency 'legion-llm', '>= 0.16.18'
   spec.add_dependency 'legion-logging', '>= 1.5.0'
   spec.add_dependency 'legion-settings', '>= 1.4.5'
-  spec.add_dependency 'legion-transport', '>= 1.4.31'
+  spec.add_dependency 'legion-transport', '>= 1.4.32'
 
   spec.add_development_dependency 'rspec', '~> 3.0'
   spec.add_development_dependency 'rubocop'

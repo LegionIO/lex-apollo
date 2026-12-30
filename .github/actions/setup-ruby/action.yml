@@ -1,5 +1,5 @@
 name: Set up Apollo Ruby dependencies
-description: Install the published dependencies declared in the Apollo gemspec.
+description: Install the published gemspec dependency contract for every CI event.
 inputs:
   ruby-version:
     description: Ruby version to install

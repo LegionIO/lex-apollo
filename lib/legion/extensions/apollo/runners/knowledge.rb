@@ -180,7 +180,8 @@ module Legion
             if existing
               return entry_rejection unless Legion::Data::Model::Apollo::Entry.where(entry_visibility).with_pk(existing.id)
 
-              knowledge_refresh_duplicate_embedding(entry: existing)
+              return { success: false, error: 'source_unavailable' } unless knowledge_refresh_duplicate_embedding(entry: existing)
+
               log.info("Apollo Knowledge.handle_ingest deduped entry_id=#{existing.id} source_agent=#{source_agent}")
               return { success: true, entry_id: existing.id, deduped: true }
             end
@@ -197,6 +198,7 @@ module Legion
                                                  identity_canonical_name: identity[:canonical_name])
 
             context = (context.is_a?(Hash) ? context : {}).merge(source_model: source_model) unless source_model.nil?
+            metadata[:is_latest] = options.fetch(:is_latest, true) == true
             result = knowledge_persist_ingest(content: content, content_type: content_type.to_s, context: context,
                                               metadata: metadata, content_hash: hash,
                                               embedding: document[:vector], provenance: document[:provenance])
@@ -250,9 +252,10 @@ module Legion
 
             entries = search.fetch(:entries)
 
-            entries.each do |entry|
-              knowledge_boost_entry_after_query(entry: entry)
+            entries = entries.select do |entry|
+              knowledge_boost_entry_after_query(entry: entry, requesting_principal_id: requesting_principal_id) == 1
             end
+            entries = knowledge_current_results(entries: entries, requesting_principal_id: requesting_principal_id)
 
             knowledge_record_query_access(entry_id: entries.first[:id], agent_id: agent_id) if entries.any?
 
@@ -297,10 +300,7 @@ module Legion
             end
 
             formatted = entries.map do |entry|
-              { id: entry[:id], content: entry[:content], content_type: entry[:content_type],
-                confidence: entry[:confidence], tags: storage_deserialize_tags(tags: entry[:tags]),
-                source_agent: entry[:source_agent],
-                depth: entry[:depth], activation: entry[:activation] }
+              knowledge_format_entry(entry: entry).except(:distance).merge(depth: entry[:depth], activation: entry[:activation])
             end
 
             log.info("Apollo Knowledge.handle_traverse results=#{formatted.size} entry_id=#{entry_id}")
@@ -315,7 +315,7 @@ module Legion
 
             log.debug("Apollo Knowledge.redistribute_knowledge agent_id=#{agent_id} min_confidence=#{min_confidence}")
             published = Legion::Data::Model::Apollo::Entry.where(source_agent: agent_id, status: 'confirmed', access_scope: 'global')
-            entries = published.where(entry_visibility).where { confidence > min_confidence }.all
+            entries = published.where(&current_entry).where(entry_visibility).where { confidence > min_confidence }.all
 
             return { success: true, redistributed: 0 } if entries.empty?
 
@@ -368,6 +368,7 @@ module Legion
               tag_match: tag_match, exclude_source_agents: Array(exclude_source_agents).map(&:to_s),
               domain: domain&.to_s, requesting_principal_id: requesting_principal_id&.to_i
             }
+            query_options[:entry_ids] = options[:entry_ids] if options.key?(:entry_ids)
             search = Legion::Extensions::Apollo::Runners::Search.semantic_search(
               embedding: embedding[:vector], provenance: embedding[:provenance], **query_options
             )
@@ -375,12 +376,10 @@ module Legion
 
             entries = search.fetch(:entries)
 
-            entries.each do |entry|
-              Legion::Data::Model::Apollo::Entry.where(id: entry[:id]).update(
-                confidence: confidence_apply_retrieval_boost(confidence: entry[:confidence]),
-                updated_at: Time.now
-              )
+            entries = entries.select do |entry|
+              knowledge_boost_entry_after_query(entry: entry, requesting_principal_id: requesting_principal_id, count_access: false) == 1
             end
+            entries = knowledge_current_results(entries: entries, requesting_principal_id: requesting_principal_id)
 
             formatted = entries.map { |entry| knowledge_format_entry(entry: entry) }
 
@@ -391,23 +390,23 @@ module Legion
             { success: false, error: e.message }
           end
 
-          def prepare_mesh_export(target_domain:, min_confidence: settings[:query][:mesh_export_min_confidence], limit: settings[:query][:mesh_export_limit], **) # rubocop:disable Layout/LineLength
+          def prepare_mesh_export(target_domain:, source_agent: nil, min_confidence: settings[:query][:mesh_export_min_confidence], limit: settings[:query][:mesh_export_limit], **) # rubocop:disable Layout/LineLength
             return { success: false, error: 'apollo_data_not_available' } unless data_connected? == true && defined?(Legion::Data::Model::Apollo::Entry)
 
             log.debug("Apollo Knowledge.prepare_mesh_export target_domain=#{target_domain} min_confidence=#{min_confidence} limit=#{limit}")
             allowed = settings[:domain_isolation][target_domain.to_sym]
 
             entries = Legion::Data::Model::Apollo::Entry
-                      .where(status: 'confirmed', access_scope: 'global')
+                      .where(&current_entry).where(status: 'confirmed', access_scope: 'global')
                       .where { confidence >= min_confidence }
                       .limit(limit)
 
+            entries = entries.where(source_agent: source_agent) unless source_agent.nil?
             entries = entries.where(knowledge_domain: Array(allowed)) unless allowed.nil? || allowed.to_s == 'all'
 
-            formatted = entries.where(entry_visibility).all.map do |entry|
-              { id: entry[:id], content: entry[:content], content_type: entry[:content_type],
-                confidence: entry[:confidence], knowledge_domain: entry[:knowledge_domain],
-                tags: storage_deserialize_tags(tags: entry[:tags]), source_agent: entry[:source_agent] }
+            selected = entries.where(entry_visibility).all.map(&:values)
+            formatted = knowledge_current_results(entries: selected).map do |entry|
+              knowledge_format_entry(entry: entry).except(:distance)
             end
 
             { success: true, entries: formatted, count: formatted.size, target_domain: target_domain }
@@ -539,8 +538,7 @@ module Legion
           def knowledge_active_duplicate_for_hash(content_hash:, access_scope: nil, identity_principal_id: nil, **)
             return nil unless content_hash
 
-            entries = Legion::Data::Model::Apollo::Entry.where(content_hash: content_hash, access_scope: access_scope)
-                                                        .exclude(status: 'archived')
+            entries = Legion::Data::Model::Apollo::Entry.where(content_hash: content_hash, access_scope: access_scope).where(&current_entry)
 
             entries = entries.where(identity_principal_id: identity_principal_id) if access_scope != 'global'
 
@@ -550,9 +548,11 @@ module Legion
           end
 
           def knowledge_refresh_duplicate_embedding(entry:, **)
+            model = Legion::Data::Model::Apollo::Entry
+            database = model.db
             provenance = embedding_parse_provenance(value: entry[:embedding_provenance])
             vector = similarity_parse_vector(vector: entry[:embedding])
-            updates = { confidence: [entry.confidence + settings[:confidence][:retrieval_boost], 1.0].min, updated_at: Time.now }
+            updates = { updated_at: Time.now }
             unless embedding_valid?(vector: vector, provenance: provenance, task: :document)
               document = Legion::Extensions::Apollo::Runners::Embedding.generate(text: entry.content, task: :document)
               updates.merge!(
@@ -561,9 +561,11 @@ module Legion
                 embedding_space_id: document[:provenance][:space_id], embedding_dimensions: document[:vector].length
               )
             end
-            raise Sequel::Error, 'apollo_data_not_available' unless data_connected? == true
+            raise Sequel::Error, 'apollo_data_not_available' unless data_connected? == true && database.equal?(data_connection) && database.equal?(model.db)
 
-            Legion::Data::Model::Apollo::Entry.db.transaction { entry.update(updates) }
+            database.transaction do
+              knowledge_boost_entry_after_query(entry: entry, count_access: false, updates: updates) == 1
+            end
           end
 
           def knowledge_ingest_metadata(tags:, knowledge_domain:, source_agent:, source_provider:, source_channel:, # rubocop:disable Metrics/ParameterLists
@@ -597,6 +599,7 @@ module Legion
                 source_context:          Legion::JSON.dump(context.is_a?(Hash) ? context : {}),
                 tags:                    storage_serialize_tags(tags: metadata[:tags]),
                 status:                  'candidate',
+                is_latest:               metadata.fetch(:is_latest, true),
                 knowledge_domain:        metadata[:domain],
                 submitted_by:            metadata[:submitted_by],
                 submitted_from:          metadata[:submitted_from],
@@ -615,7 +618,7 @@ module Legion
             new_entry.id
           rescue Sequel::UniqueConstraintViolation => e
             winner_scope = Legion::Data::Model::Apollo::Entry.where(content_hash: content_hash,
-                                                                    access_scope: metadata[:access_scope]).exclude(status: 'archived')
+                                                                    access_scope: metadata[:access_scope]).where(&current_entry)
             winner_scope = winner_scope.where(identity_principal_id: metadata[:identity_principal_id]) if metadata[:access_scope] != 'global'
             winner = winner_scope.where(entry_visibility).first
             raise unless winner
@@ -632,18 +635,19 @@ module Legion
           def knowledge_list_entries_chronologically(query:, limit:, status:, status_defaulted:, tags:, domain:, # rubocop:disable Metrics/ParameterLists
                                                      min_confidence:, tag_match:, requesting_principal_id: nil, exclude_source_agents: [], **)
             log.debug("Apollo Knowledge.list_entries_chronologically limit=#{limit} statuses=#{Array(status).join(',')} status_defaulted=#{status_defaulted} tags=#{Array(tags).size} domain=#{domain || 'nil'}") # rubocop:disable Layout/LineLength
-            entries = Legion::Data::Model::Apollo::Entry.exclude(status: 'archived')
+            entries = Legion::Data::Model::Apollo::Entry.where(&current_entry)
                                                         .where(entry_visibility(requesting_principal_id: requesting_principal_id))
             requested = Array(status).map(&:to_s).reject(&:empty?)
             entries = entries.where(status: requested) unless status_defaulted || requested.empty?
             entries = entries.where(storage_tag_filter(tags: tags, tag_match: tag_match)) unless Array(tags).empty?
             entries = entries.where { confidence >= min_confidence }
             if Array(exclude_source_agents).any?
-              entries = entries.where(Sequel.lit('(source_agent IS NULL OR source_agent NOT IN ?)', Array(exclude_source_agents).map(&:to_s)))
+              excluded = Array(exclude_source_agents).map(&:to_s)
+              entries = entries.where { (source_agent =~ nil) | (source_agent !~ excluded) }
             end
             entries = entries.where(knowledge_domain: domain) unless domain.to_s.empty?
 
-            formatted = entries.order(Sequel.desc(:created_at)).limit(limit).all.map do |entry|
+            formatted = entries.reverse_order(:created_at).limit(limit).all.map do |entry|
               knowledge_format_entry(entry: entry.values)
             end
             log.info("Apollo Knowledge.list_entries_chronologically results=#{formatted.size}")
@@ -657,7 +661,21 @@ module Legion
             { id: entry[:id], content: entry[:content], content_type: entry[:content_type],
               confidence: entry[:confidence], distance: entry[:distance]&.to_f,
               tags: storage_deserialize_tags(tags: entry[:tags]), source_agent: entry[:source_agent],
-              knowledge_domain: entry[:knowledge_domain] }
+              knowledge_domain: entry[:knowledge_domain], source_provider: entry[:source_provider],
+              source_channel: entry[:source_channel], source_context: knowledge_source_context(entry: entry), content_hash: entry[:content_hash] }
+          end
+
+          def knowledge_source_context(entry:, **)
+            context = entry[:source_context]
+            context.is_a?(String) ? Legion::JSON.load(context) : context
+          end
+
+          def knowledge_current_results(entries:, requesting_principal_id: nil, **)
+            return [] if entries.empty?
+
+            ids = Legion::Data::Model::Apollo::Entry.where(id: entries.map { |entry| entry[:id] }).where(&current_entry)
+                                                    .where(entry_visibility(requesting_principal_id: requesting_principal_id)).select_map(:id)
+            entries.select { |entry| ids.include?(entry[:id]) }
           end
 
           def knowledge_record_query_access(entry_id:, agent_id:)
@@ -666,12 +684,22 @@ module Legion
             )
           end
 
-          def knowledge_boost_entry_after_query(entry:, **)
-            Legion::Data::Model::Apollo::Entry.where(id: entry[:id]).update(
-              access_count: Sequel.expr(:access_count) + 1,
-              confidence:   confidence_apply_retrieval_boost(confidence: entry[:confidence]),
-              updated_at:   Time.now
-            )
+          def knowledge_boost_entry_after_query(entry:, requesting_principal_id: nil, count_access: true, updates: {}, **)
+            model = Legion::Data::Model::Apollo::Entry
+            boost = settings[:confidence][:retrieval_boost]
+            # No FROM: these columns are the UPDATE target's current values,
+            # never a second table snapshot. A NULL confidence stays NULL.
+            confidence = case model.db.database_type
+                         when :postgres then model.dataset.from.select { |column| column.least(column.confidence + boost, 1.0) }
+                         when :sqlite then model.dataset.from.select { |column| column.min(column.confidence + boost, 1.0) }
+                         else raise ArgumentError, 'unsupported Apollo adapter'
+                         end
+            confidence = confidence.where { |column| column.confidence !~ nil }
+            fields = updates.merge(confidence: confidence, updated_at: Time.now)
+            fields[:access_count] = model.dataset.unqualified_column_for(:access_count) + 1 if count_access
+            model.where(id: entry[:id], content: entry[:content], content_hash: entry[:content_hash],
+                        access_scope: entry[:access_scope], identity_principal_id: entry[:identity_principal_id])
+                 .where(&current_entry).where(entry_visibility(requesting_principal_id: requesting_principal_id)).update(fields)
           end
 
           def knowledge_schedule_contradiction_detection(entry_id:, **)
@@ -697,7 +725,7 @@ module Legion
                               embedding_space_id: provenance[:space_id], embedding_dimensions: provenance[:dimensions])
                        .exclude(embedding: nil)
             existing = existing.where(identity_principal_id: metadata[:identity_principal_id]) if metadata[:access_scope] != 'global'
-            existing = existing.where(entry_visibility).limit(scan_limit)
+            existing = existing.where(&current_entry).where(entry_visibility).limit(scan_limit)
 
             existing.each do |entry|
               stored_provenance = embedding_parse_provenance(value: entry[:embedding_provenance])

@@ -6,6 +6,7 @@ require 'legion/llm/inference/steps/classification'
 require 'legion/logging/helper'
 require 'legion/settings/helper'
 require 'legion/json'
+require 'legion/llm/helper'
 require 'legion/extensions/apollo/helpers/entry_visibility'
 require 'legion/extensions/apollo/runners/entity_extractor'
 require 'legion/extensions/apollo/runners/knowledge'
@@ -17,6 +18,7 @@ module Legion
         module Gas
           include Legion::Data::Helper
           include Legion::Logging::Helper
+          include Legion::LLM::Helper
           include Legion::Settings::Helper
           include Legion::Extensions::Apollo::Helpers::EntryVisibility
 
@@ -277,7 +279,7 @@ module Legion
           end
 
           def gas_llm_classify_relation(fact, entry)
-            prompt = <<~PROMPT
+            prompt = <<~PROMPT.strip
               Classify the relationship between these two knowledge entries.
               Valid types: #{RELATION_TYPES.join(', ')}
 
@@ -287,9 +289,11 @@ module Legion
               Return JSON with relation_type and confidence (0.0-1.0).
             PROMPT
 
-            result = Legion::LLM::Inference::GaiaCaller.structured(
-              message: prompt.strip,
-              schema:  {
+            log.info "action=llm_call source=lex-apollo operation=gas_relate api=structured input_bytes=#{prompt.bytesize}"
+            result = llm_structured(
+              messages: [{ role: :user, content: prompt }],
+              caller:   { extension: 'lex-apollo' },
+              schema:   {
                 type:       :object,
                 properties: {
                   relations: {
@@ -306,7 +310,7 @@ module Legion
                 },
                 required:   ['relations']
               },
-              phase:   'gas_relate'
+              phase:    'gas_relate'
             )
 
             rels = if result.is_a?(Hash) && result[:data].is_a?(Hash)
@@ -334,7 +338,7 @@ module Legion
           def gas_llm_synthesize(facts)
             facts_text = facts.each_with_index.map { |f, i| "[#{i}] (#{f[:content_type]}) #{f[:content]}" }.join("\n")
 
-            prompt = <<~PROMPT
+            prompt = <<~PROMPT.strip
               Given these knowledge entries, generate derivative insights (inferences, implications, or connections).
               Each synthesis should combine information from multiple sources.
 
@@ -344,9 +348,11 @@ module Legion
               Return JSON with a "synthesis" array where each item has: content (string), content_type (inference/implication/connection), source_indices (array of entry indices used).
             PROMPT
 
-            result = Legion::LLM::Inference::GaiaCaller.structured(
-              message: prompt.strip,
-              schema:  {
+            log.info "action=llm_call source=lex-apollo operation=gas_synthesize api=structured input_bytes=#{prompt.bytesize}"
+            result = llm_structured(
+              messages: [{ role: :user, content: prompt }],
+              caller:   { extension: 'lex-apollo' },
+              schema:   {
                 type:       :object,
                 properties: {
                   synthesis: {
@@ -364,7 +370,7 @@ module Legion
                 },
                 required:   ['synthesis']
               },
-              phase:   'gas_synthesize'
+              phase:    'gas_synthesize'
             )
 
             items = if result.is_a?(Hash) && result[:data].is_a?(Hash)
@@ -401,16 +407,18 @@ module Legion
           end
 
           def gas_llm_comprehend(messages, response)
-            prompt = <<~PROMPT
+            prompt = <<~PROMPT.strip
               Extract distinct facts from this exchange. Return JSON array of {content:, content_type:} where content_type is one of: fact, concept, procedure, association.
 
               User: #{messages.last&.dig(:content)}
               Assistant: #{response}
             PROMPT
 
-            result = Legion::LLM::Inference::GaiaCaller.structured(
-              message: prompt.strip,
-              schema:  {
+            log.info "action=llm_call source=lex-apollo operation=gas_comprehend api=structured input_bytes=#{prompt.bytesize}"
+            result = llm_structured(
+              messages: [{ role: :user, content: prompt }],
+              caller:   { extension: 'lex-apollo' },
+              schema:   {
                 type:       :object,
                 properties: {
                   facts: {
@@ -427,7 +435,7 @@ module Legion
                 },
                 required:   ['facts']
               },
-              phase:   'gas_comprehend'
+              phase:    'gas_comprehend'
             )
 
             facts_array = if result.is_a?(Hash) && result[:data].is_a?(Hash)

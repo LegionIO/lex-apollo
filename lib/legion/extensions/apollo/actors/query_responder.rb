@@ -25,7 +25,12 @@ module Legion
 
           private
 
-          def republish_with_retry_count(_delivery_info, metadata, payload, new_count, **)
+          # Hosts that supply task_id own confirmation and the complete RPC
+          # envelope, including when the delivery has no task. LegionIO 1.9.52
+          # omits the reply fields when republishing through its older protocol.
+          def republish_with_retry_count(_delivery_info, metadata, payload, new_count, **context)
+            return super if context.key?(:task_id)
+
             headers = (metadata&.headers || {}).merge(Legion::Extensions::Actors::RetryPolicy::RETRY_COUNT_HEADER => new_count)
             @queue.channel.default_exchange.publish(
               payload, routing_key: @queue.name, headers: headers, content_type: metadata&.content_type,
