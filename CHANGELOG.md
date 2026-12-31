@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.63] - 2026-12-31
+
+### Added
+- Opt into a bounded all-domain expertise inventory through `get_expertise`, with distinct current source-backed owner/domain pairs and explicit completeness. Existing exact-domain and nil lookups retain their behavior.
+
 ## [0.4.62] - 2026-12-30
 
 ### Fixed

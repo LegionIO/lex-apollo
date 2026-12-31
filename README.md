@@ -60,6 +60,9 @@ Content types: `:fact`, `:concept`, `:procedure`, `:association`, `:observation`
 # Get proficiency scores for a domain
 client.get_expertise(domain: 'networking', min_proficiency: 0.3)
 
+# Read distinct current owner/domain pairs across all domains
+client.get_expertise(domain: nil, all_domains: true, limit: 1000, min_proficiency: 0.0)
+
 # Find domains where coverage is thin (below min agent count)
 client.domains_at_risk(min_agents: 2)
 
@@ -68,6 +71,8 @@ client.agent_profile(agent_id: 'my-agent-001')
 ```
 
 Expertise reports require current, confirmed, global, non-inference source evidence for each owner and exact stored domain. Equivalent Unicode spellings can be separate physical domains; these reads do not establish normalized-topic absence or sole ownership beyond the requested domain. Cached scores alone do not establish coverage. Historical scores remain stored. Applications decide how to react to thin coverage through their existing workflows; Apollo does not validate membership transitions or authorize reactions.
+
+The opt-in `all_domains: true` inventory requires `domain: nil` and a positive integer `limit`. Its `entries` contain only distinct `{ agent_id:, domain: }` pairs ordered by stored domain and agent ID. `count` describes returned pairs; `complete: false` means more matching pairs exist, so absence cannot be inferred from that result. Completeness applies to the current query and its `min_proficiency` filter, not a durable snapshot. Use `min_proficiency: 0.0` when all nonnegative proficiency values should count. Stored domain spelling is preserved. Without `all_domains: true`, exact-domain results and their existing fields are unchanged, including a nil-domain lookup.
 
 ### Maintenance
 

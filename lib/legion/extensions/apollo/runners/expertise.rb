@@ -18,8 +18,9 @@ module Legion
           private :current_entries, :evidence_pairs, :current_expertise, :sole_domains
           extend self
 
-          def get_expertise(domain:, min_proficiency: settings[:expertise][:initial_proficiency], **)
+          def get_expertise(domain:, min_proficiency: settings[:expertise][:initial_proficiency], all_domains: false, limit: nil, **)
             return { success: false, error: 'apollo_data_not_available' } unless expertise_models_ready?
+            return expertise_inventory(domain: domain, min_proficiency: min_proficiency, limit: limit) if all_domains == true
 
             entries = current_expertise(expertise: Legion::Data::Model::Apollo::Expertise).where(domain: domain).where do
               proficiency >= min_proficiency
@@ -89,6 +90,18 @@ module Legion
           end
 
           private
+
+          def expertise_inventory(domain:, min_proficiency:, limit:, **)
+            raise ArgumentError, 'all_domains requires domain: nil' unless domain.nil?
+            raise ArgumentError, 'limit must be a positive integer' unless limit.is_a?(Integer) && limit.positive?
+
+            entries = current_expertise(expertise: Legion::Data::Model::Apollo::Expertise).where do
+              proficiency >= min_proficiency
+            end.select(:agent_id, :domain).distinct.order(:domain, :agent_id).limit(limit + 1).naked.all
+            complete = entries.size <= limit
+            entries = entries.first(limit)
+            { success: true, domain: nil, min_proficiency: min_proficiency, entries: entries, count: entries.size, complete: complete }
+          end
 
           def expertise_groups(**)
             entries = Legion::Extensions::Apollo::Helpers::ExpertiseCoverage.evidence_pairs.select_append(:confidence).from_self

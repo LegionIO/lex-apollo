@@ -22,6 +22,41 @@ RSpec.describe Legion::Extensions::Apollo::Runners::Expertise, :apollo_database 
 
       expect(result).to include(success: true, domain: 'vault', count: 2)
       expect(result[:entries].map { |entry| entry[:agent_id] }).to eq(%w[worker-1 worker-2])
+      expect(result[:entries].map { |entry| entry[:proficiency] }).to eq([0.8, 0.6])
+      expect(result).not_to have_key(:complete)
+      expect(runner.get_expertise(domain: nil)).to include(success: true, domain: nil, entries: [], count: 0)
+    end
+
+    it 'bounds distinct source-backed owner/domain pairs without changing stored Unicode spelling' do
+      pairs = [%w[worker-b Café], %w[worker-a Café], %w[worker-a Café], %w[worker-b Café]]
+      pairs.each do |agent, domain|
+        expertise_model.create(agent_id: agent, domain: domain, proficiency: 0.0)
+        entry_model.create(status: 'confirmed', source_agent: agent, knowledge_domain: domain)
+      end
+      [{ is_latest: false }, { status: 'archived' }, { expires_at: Time.now - 60 }, { forget_reason: 'withdrawn' },
+       { access_scope: 'local' }, { is_inference: true }, { status: 'candidate' }].each_with_index do |attributes, index|
+        agent = "ineligible-#{index}"
+        expertise_model.create(agent_id: agent, domain: 'other', proficiency: 0.9)
+        entry_model.create({ status: 'confirmed', source_agent: agent, knowledge_domain: 'other' }.merge(attributes))
+      end
+      expertise_model.create(agent_id: 'cached-only', domain: 'other', proficiency: 0.9)
+
+      expected = pairs.uniq.sort_by { |agent, domain| [domain, agent] }.map { |agent, domain| { agent_id: agent, domain: domain } }
+      result = runner.get_expertise(domain: nil, all_domains: true, limit: 3, min_proficiency: 0.0)
+      expect(result).to include(success: true, entries: expected, count: 3, complete: true)
+      expect(runner.get_expertise(domain: nil, all_domains: true, limit: 2, min_proficiency: 0.0))
+        .to include(entries: expected.first(2), count: 2, complete: false)
+      expect(runner.get_expertise(domain: nil, all_domains: true, limit: 4, min_proficiency: 0.1))
+        .to include(entries: [], count: 0, complete: true)
+    end
+
+    it 'requires an explicit positive integer bound for the all-domain inventory' do
+      [nil, 0, -1, 1.5, '2'].each do |limit|
+        expect { runner.get_expertise(domain: nil, all_domains: true, limit: limit) }
+          .to raise_error(ArgumentError, 'limit must be a positive integer')
+      end
+      expect { runner.get_expertise(domain: 'vault', all_domains: true, limit: 2) }
+        .to raise_error(ArgumentError, 'all_domains requires domain: nil')
     end
   end
 
